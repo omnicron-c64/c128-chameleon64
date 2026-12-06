@@ -153,6 +153,7 @@ architecture rtl of chameleon64_top is
 -- IO
 	signal ena_1mhz : std_logic;
 	signal button_reset_n : std_logic;
+	signal real_reset : std_logic;
 
 	signal no_clock : std_logic;
 	signal docking_station : std_logic;
@@ -380,6 +381,10 @@ rtc_cs<='0';
 		keys => open,
 		restore_key_n => c64_restore_key_n,
 		c64_nmi_n => c64_nmi_n,
+		-- right button: also pull the real C64's /RESET low while it is held, as a
+		-- real reset button does, so the C64's SID and CIAs are reset too (a SID
+		-- left mid-music made SS5 read $D600 <> 0, take it for a C128 VDC and hang)
+		c64_reset_out => real_reset,
 
 		-- C64 bus: one access per phi2 cycle (Ultimax, 6510 halted by DMA)
 		phi_end_1 => phi_end_1,
@@ -620,6 +625,8 @@ rtc_cs<='0';
 	c64_joy2 <= "11" & unsigned(bus_joy2) when osd_vis_s(1) = '1' else (others => '1');
 	sigma_l <= '0';
 	sigma_r <= '0';
+
+	real_reset <= not button_reset_n;
 
 	io_cs <= init_cs when bus_run = '0' else guest_cs;
 	io_we <= '1' when bus_run = '0' else guest_we;
