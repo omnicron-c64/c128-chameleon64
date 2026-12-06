@@ -471,6 +471,7 @@ end component progressbar;
 	signal turbo_sel_eff  : std_logic_vector(1 downto 0);
 	signal dot_locked     : std_logic;
 	signal dbg_ext        : std_logic_vector(31 downto 0);
+	signal dbg_kaw        : unsigned(39 downto 0);
 	signal bus_keys_i     : std_logic_vector(63 downto 0);
 	signal bus_joy1_i, bus_joy2_i : std_logic_vector(4 downto 0);
 	signal dbg_force      : std_logic := '0';
@@ -785,6 +786,7 @@ end component progressbar;
 	signal reu_din          : std_logic_vector( 7 downto 0);
 	signal reu_dout         : std_logic_vector( 7 downto 0);
 	signal reu_oe           : std_logic;
+	signal reu_dma_act      : std_logic;
 	signal reu_irq_n        : std_logic;
 	signal dma_n            : std_logic := '1';
 
@@ -1421,6 +1423,8 @@ begin
 		addr_out => reu_addr,
 		rnw_out  => reu_rnw,
 		oe       => reu_oe,
+		io_wait  => '1',      -- SID/CIAs on the real C64 bus
+		dma_act  => reu_dma_act,
 
 		-- REU RAM interface
 		ram_addr => reu_ram_addr,
@@ -1562,6 +1566,7 @@ begin
 		nmi_ack => nmi_ack,
 		freeze_key => freeze_key,
 		dma_n => dma_n,
+		dma_act => reu_dma_act,
 		romL => romL,
 		romH => romH,
 		IOE => IOE,									
@@ -1635,6 +1640,7 @@ begin
 		ext_irq_n   => BUS_IRQ_N,
 		ext_nmi_n   => BUS_NMI_N,
 		dbgExt      => dbg_ext,
+		dbgKaw      => dbg_kaw,
 		ext_scan    => BUS_SCAN,
 		scan_keys_o => bus_keys_i,
 		scan_joy1_o => bus_joy1_i,
@@ -2092,6 +2098,16 @@ begin
 							dbg_rd <= dbg_ext(31 downto 24);
 						elsif DBG_ADDR(7 downto 0) = x"24" then
 							dbg_rd <= "0000000" & dot_locked;
+						elsif DBG_ADDR(7 downto 0) = x"25" then
+							dbg_rd <= std_logic_vector(dbg_kaw(7 downto 0));
+						elsif DBG_ADDR(7 downto 0) = x"26" then
+							dbg_rd <= std_logic_vector(dbg_kaw(15 downto 8));
+						elsif DBG_ADDR(7 downto 0) = x"27" then
+							dbg_rd <= std_logic_vector(dbg_kaw(23 downto 16));
+						elsif DBG_ADDR(7 downto 0) = x"28" then
+							dbg_rd <= std_logic_vector(dbg_kaw(31 downto 24));
+						elsif DBG_ADDR(7 downto 0) = x"29" then
+							dbg_rd <= std_logic_vector(dbg_kaw(39 downto 32));
 						elsif DBG_ADDR(7 downto 0) = x"02" then
 							dbg_rd <= std_logic_vector(dbg_cpu_io);
 						elsif DBG_ADDR(7 downto 0) = x"03" then

@@ -22,6 +22,12 @@ port (
 	oe              : out std_logic; -- dout output enable
 	addr_out        : out std_logic_vector(15 downto 0);
 	rnw_out         : out std_logic;
+	-- Chameleon on a real C64: the SID/CIAs are on the real bus, where the access of a
+	-- cycle is decided at its start. With io_wait = 1 a DMA access to $D400-$D7FF and
+	-- $DC00-$DDFF puts its address out one cycle early and is done in the next cycle,
+	-- from its start. dma_act marks the cycles that are a real C64 access.
+	io_wait         : in  std_logic := '0';
+	dma_act         : out std_logic;
 
 	-- REU RAM interface
 	ram_addr    : out std_logic_vector(23 downto 0);
@@ -67,8 +73,13 @@ architecture rtl of reu is
 	signal transfer_end: std_logic;
 	signal verify_error: std_logic;
 	signal irq: std_logic;
+	signal pre: std_logic := '0';
+	signal io_addr: std_logic;
 
 begin
+	io_addr <= '1' when io_wait = '1' and c64_addr(15 downto 12) = x"D" and
+	                    (c64_addr(11 downto 10) = "01" or c64_addr(11 downto 8) = x"C" or c64_addr(11 downto 8) = x"D") else '0';
+	dma_act <= '1' when state = read_c64_do or state = write_c64_do else '0';
 	dout <= mem_dout when state /= idle else reg_dout;
 	irq <= enable and ier(2) and ((ier(1) and transfer_end) or (ier(0) and verify_error));
 	irq_n <= not irq;
@@ -123,6 +134,7 @@ begin
 			verify_error <= '0';
 			transfer_end <= '0';
 			execute <= '0';
+			pre <= '0';
 		elsif rising_edge(clock) then
 			if reu_cs = '1' and rnw = '0' and addr(4) = '0' then
 				case addr(3 downto 0) is
@@ -203,7 +215,20 @@ begin
 				when write_c64 =>
 					if phi = '0' then
 						if ba_reg2 = '1' then
-							state <= write_c64_do;
+							if io_addr = '1' then
+								-- address (still a read) one cycle early, write from the next cycle's start
+								addr_out <= c64_addr;
+								mem_dout <= reu_data;
+								if pre = '1' and phi_cnt = 1 then
+									pre <= '0';
+									rnw_out <= '0';
+									state <= write_c64_do;
+								else
+									pre <= '1';
+								end if;
+							else
+								state <= write_c64_do;
+							end if;
 						end if;
 					end if;
 
@@ -228,7 +253,18 @@ begin
 					rnw_out <= '1';
 					if phi = '0' then
 						if ba_reg2 = '1' then
-							state <= read_c64_do;
+							if io_addr = '1' then
+								-- address one cycle early, read from the next cycle's start
+								addr_out <= c64_addr;
+								if pre = '1' and phi_cnt = 1 then
+									pre <= '0';
+									state <= read_c64_do;
+								else
+									pre <= '1';
+								end if;
+							else
+								state <= read_c64_do;
+							end if;
 						end if;
 					end if;
 

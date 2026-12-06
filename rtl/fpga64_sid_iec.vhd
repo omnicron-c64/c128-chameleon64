@@ -98,6 +98,7 @@ entity fpga64_sid_iec is
 		ext_keys      : in  std_logic_vector(63 downto 0) := (others => '1');
 		ext_restore_n : in  std_logic := '1';
 		dma_n       : in  std_logic := '1';
+		dma_act     : in  std_logic := '1';    -- REU: this DMA cycle is a real C64 access
 		ba          : out std_logic;
 		romL        : out std_logic;        -- cart signals LCA
 		romH        : out std_logic;        -- cart signals LCA
@@ -189,6 +190,7 @@ entity fpga64_sid_iec is
 		ext_irq_n   : in  std_logic := '1';    -- real /IRQ (CIA 1), async
 		ext_nmi_n   : in  std_logic := '1';    -- real /NMI (CIA 2 + Restore), async
 		dbgExt      : out std_logic_vector(31 downto 0);
+		dbgKaw      : out unsigned(39 downto 0);  -- Kawari: write data/addr+aec+ba/write count/read count, locked & relocks
 		-- Chameleon menu open: scan the real keyboard/joysticks in free cycles for the
 		-- menu and hide them from the C64 program (async input)
 		ext_scan    : in  std_logic := '0';
@@ -457,6 +459,49 @@ architecture rtl of fpga64_sid_iec is
 
 	signal enableSid    : std_logic;
 
+	-- CIA port/DDR mirrors (the CIAs are the real ones)
+	signal cia1_pra, cia1_prb, cia1_ddra, cia1_ddrb : std_logic_vector(7 downto 0) := (others => '0');
+	signal cia2_pra, cia2_prb, cia2_ddra, cia2_ddrb : std_logic_vector(7 downto 0) := (others => '0');
+
+	-- VIC-II Kawari
+	component kawari_c64
+		port (
+			clk     : in  std_logic;
+			enable  : in  std_logic;
+			tick    : in  std_logic_vector(4 downto 0);
+			pal     : in  std_logic;
+			cs      : in  std_logic;
+			we      : in  std_logic;
+			a       : in  std_logic_vector(5 downto 0);
+			d       : in  std_logic_vector(7 downto 0);
+			q       : out std_logic_vector(7 downto 0);
+			mdata   : in  std_logic_vector(11 downto 0);
+			vaddr   : out std_logic_vector(13 downto 0);
+			aec     : out std_logic;
+			ba      : out std_logic;
+			irq_n   : out std_logic;
+			lp_n    : in  std_logic;
+			color   : out std_logic_vector(3 downto 0);
+			hsync   : out std_logic;
+			vsync   : out std_logic;
+			hblank  : out std_logic;
+			vblank  : out std_logic;
+			locked  : out std_logic;
+			relocks : out std_logic_vector(6 downto 0);
+			dbg     : out std_logic_vector(31 downto 0)
+		);
+	end component;
+	signal kaw_tick    : std_logic_vector(4 downto 0);
+	signal kaw_en      : std_logic;
+	signal kaw_mdata   : std_logic_vector(11 downto 0);
+	signal kaw_q       : std_logic_vector(7 downto 0);
+	signal kaw_vaddr   : std_logic_vector(13 downto 0);
+	signal kaw_aec     : std_logic;
+	signal kaw_color   : std_logic_vector(3 downto 0);
+	signal kaw_locked  : std_logic;
+	signal kaw_relocks : std_logic_vector(6 downto 0);
+	signal kaw_dbg     : std_logic_vector(31 downto 0);
+
 begin
 -- -----------------------------------------------------------------------
 -- Local signal to outside world
@@ -535,7 +580,8 @@ begin
 			else
 				sysCycle <= sysCycleDef'succ(sysCycle);
 			end if;
-			if ext_bus = '1' and ext_evt = '1' then
+			-- only once the real bus runs (before that phi_end_1 is not yet steady)
+			if ext_bus = '1' and ext_run = '1' and ext_evt = '1' then
 				if ext_aligned = '0' then
 					sysCycle <= CYCLE_IDLE1;           -- this tick becomes tick 0
 					ext_aligned <= '1';
@@ -554,7 +600,8 @@ begin
 	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 10) = "01" or busAddr(11 downto 8) = X"C" or
 	                                       busAddr(11 downto 8) = X"D") else '0';
 	-- Tick 0: CPU accesses (address valid from the latch). Tick 2: REU DMA accesses
-	-- (the REU sets its address on tick 1). Cycles without either are "aux" cycles:
+	-- (the REU puts a SID/CIA address out a cycle early and flags the access cycle
+	-- with dma_act). Cycles without either are "aux" cycles:
 	-- a USB debug access, the menu scanner, or the $DC00 restore after the menu.
 	-- While the menu is open the CPU is paused (no enables), so the scanner has the
 	-- bus to itself: 8 x (write $DC00 column, read $DC01 rows), then $DC00=$FF and
@@ -670,7 +717,7 @@ begin
 					end if;
 				end if;
 			elsif sysCycle = CYCLE_IDLE2 and dma_n = '0' then
-				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and ext_sel = '1' then
+				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and ext_sel = '1' and dma_act = '1' then
 					ext_cs_r <= '1';
 					ext_acc_cnt <= ext_acc_cnt + 1;
 				end if;
@@ -697,10 +744,11 @@ begin
 	-- read data: the real chip's byte for SID/CIA 1/CIA 2. $DD00 bits 7/6 (serial
 	-- DATA/CLK in) also see the FPGA 1541, via the shadow CIA 2's input latch.
 	sidDataBus <= ext_q when ext_bus = '1' and cs_sid = '1' else unsigned(sid_do);
-	cia1DoBus  <= cia1Do when ext_bus = '0' else
-	              X"FF" when ext_scan_s(1) = '1' and busAddr(3 downto 1) = "000" else ext_q;
-	cia2DoBus  <= cia2Do when ext_bus = '0' else
-	              (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
+	-- CIA 1 ports also see the PS/2 keyboard (matrix against the mirrored columns)
+	cia1DoBus  <= X"FF" when ext_scan_s(1) = '1' and busAddr(3 downto 1) = "000" else
+	              ext_q and unsigned(cia1_pai) when busAddr(3 downto 0) = X"0" else
+	              ext_q and unsigned(cia1_pbi) when busAddr(3 downto 0) = X"1" else ext_q;
+	cia2DoBus  <= (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
 	                 when busAddr(3 downto 0) = X"0" else ext_q;
 
 	iecClock: process(clk32)
@@ -964,55 +1012,44 @@ begin
 	vicDiAec <= vicBus when aecLoc = '1' else vicDi;
 	colorDataAec <= cpuDi(3 downto 0) when aecLoc = '1' else colorData;
 
-	vic: entity work.video_vicii_656x
-		generic map (
-			registeredAddress => false,
-			emulateRefresh => true,
-			emulateLightpen => true,
-			emulateGraphics => true
-		)			
+	-- VIC-II Kawari (rtl/kawari), locked to this cycle: phi2 low on ticks 0-15,
+	-- fetches in the VIC0-2 / CPUC-E slots, register accesses held into tick 0.
+	kaw_tick <= std_logic_vector(to_unsigned(sysCycleDef'pos(sysCycle), 5));
+	kaw_en <= ext_bus and ext_run and ext_aligned;
+	kaw_mdata <= std_logic_vector(colorDataAec) & std_logic_vector(vicDiAec);
+	vic: kawari_c64
 		port map (
 			clk => clk32,
-			reset => reset,
-			enaPixel => enablePixel,
-			enaData => enableVic,
-			phi => phi0_cpu,
-			
-			baSync => '0',
-			ba => baVic,
-
-			turbo_reg_en => turbo_reg_en,
-			turbo_switch => turbo_switch,
-
-			mode6569 => (not ntscMode),
-			mode6567old => '0',
-			mode6567R8 => ntscMode,
-			mode6572 => '0',
-
-			variant => vic_variant,
-
+			enable => kaw_en,
+			tick => kaw_tick,
+			pal => not ntscMode,
 			cs => cs_vic,
 			we => busWe,
+			a => std_logic_vector(busAddr(5 downto 0)),
+			d => std_logic_vector(busDo),
+			q => kaw_q,
+			mdata => kaw_mdata,
+			vaddr => kaw_vaddr,
+			aec => kaw_aec,
+			ba => baVic,
+			irq_n => irq_vic,
 			lp_n => cia1_pbi(4),
-
-			aRegisters => busAddr(5 downto 0),
-			diRegisters => busDo,
-			di => vicDiAec,
-			diColor => colorDataAec,
-			do => vicData,
-
-			vicAddr => vicAddr(13 downto 0),
-			addrValid => addrValidVic,
-
-			hSync => vicHSync,
-			vSync => vicVSync,
-			hBlank => vicHBlank,
-			vBlank => vicVBlank,
-			colorIndex => vicColorIndex,
-			border => border,
-
-			irq_n => irq_vic
+			color => kaw_color,
+			hsync => vicHSync,
+			vsync => vicVSync,
+			hblank => vicHBlank,
+			vblank => vicVBlank,
+			locked => kaw_locked,
+			relocks => kaw_relocks,
+			dbg => kaw_dbg
 		);
+	vicData <= unsigned(kaw_q);
+	vicAddr(13 downto 0) <= unsigned(kaw_vaddr);
+	vicColorIndex <= unsigned(kaw_color);
+	-- the VIC owns the address bus in phi2 low and in the phi2 high cycles it steals
+	addrValidVic <= not (phi0_cpu and kaw_aec);
+	turbo_switch <= "00";
+	dbgKaw <= unsigned(kaw_dbg) & kaw_locked & unsigned(kaw_relocks);
 
 	-- Pixel timing
 	process(clk32)
@@ -1116,65 +1153,53 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 -- -----------------------------------------------------------------------
 -- CIAs
 -- -----------------------------------------------------------------------
-	cia1: mos6526
-		port map (
-			mode => cia_mode,
-			clk => clk32,
-			phi2_p => enableCia_p,
-			phi2_n => enableCia_n,
-			res_n => not reset,
-			cs_n => not cs_cia1,
-			rw => not busWe,
-
-			rs => std_logic_vector(busAddr)(3 downto 0),
-			db_in => std_logic_vector(busDo),
-			unsigned(db_out) => cia1Do,
-
-			pa_in => std_logic_vector(cia1_pai),
-			unsigned(pa_out) => cia1_pao,
-			pb_in => std_logic_vector(cia1_pbi),
-			unsigned(pb_out) => cia1_pbo,
-
-			flag_n => cass_read,
-			sp_in => sp1_in,
-			sp_out => sp1_out,
-			cnt_in => cnt1_in,
-			cnt_out => cnt1_out,
-
-			pc_n => open,
-			tod => todclk,
-			irq_n => irq_cia1
-		);
-
-	cia2: mos6526
-		port map (
-			mode => cia_mode,
-			clk => clk32,
-			phi2_p => enableCia_p,
-			phi2_n => enableCia_n,
-			res_n => not reset,
-			cs_n => not cs_cia2,
-			rw => not busWe,
-
-			rs => std_logic_vector(busAddr)(3 downto 0),
-			db_in => std_logic_vector(busDo),
-			unsigned(db_out) => cia2Do,
-
-			pa_in => std_logic_vector(cia2_pai),
-			unsigned(pa_out) => cia2_pao,
-			pb_in => std_logic_vector(cia2_pbi),
-			unsigned(pb_out) => cia2_pbo,
-
-			flag_n => flag2_n,
-			sp_in => sp2_in,
-			sp_out => sp2_out,
-			cnt_in => cnt2_in,
-			cnt_out => cnt2_out,
-
-			pc_n => pc2_n,
-			tod => todclk,
-			irq_n => irq_cia2
-		);
+	-- The CIAs are the real ones on the C64 bus. The core only mirrors the port and
+	-- data direction registers the C64 program writes ($DC00-$DC03, $DD00-$DD03,
+	-- repeated every 16 bytes): CIA 2 port A gives the VIC bank and the serial bus
+	-- lines for the FPGA 1541, CIA 1 the keyboard columns for the PS/2 keyboard and
+	-- the menu-scan restore. A pin set to input reads as 1 (pull-up).
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			if pulseWrRam = '1' and phi0_cpu = '1' then
+				if cs_cia1 = '1' then
+					case busAddr(3 downto 0) is
+					when X"0" => cia1_pra <= std_logic_vector(busDo);
+					when X"1" => cia1_prb <= std_logic_vector(busDo);
+					when X"2" => cia1_ddra <= std_logic_vector(busDo);
+					when X"3" => cia1_ddrb <= std_logic_vector(busDo);
+					when others => null;
+					end case;
+				end if;
+				if cs_cia2 = '1' then
+					case busAddr(3 downto 0) is
+					when X"0" => cia2_pra <= std_logic_vector(busDo);
+					when X"1" => cia2_prb <= std_logic_vector(busDo);
+					when X"2" => cia2_ddra <= std_logic_vector(busDo);
+					when X"3" => cia2_ddrb <= std_logic_vector(busDo);
+					when others => null;
+					end case;
+				end if;
+			end if;
+			if reset = '1' then
+				cia1_pra <= (others => '0'); cia1_prb <= (others => '0');
+				cia1_ddra <= (others => '0'); cia1_ddrb <= (others => '0');
+				cia2_pra <= (others => '0'); cia2_prb <= (others => '0');
+				cia2_ddra <= (others => '0'); cia2_ddrb <= (others => '0');
+			end if;
+		end if;
+	end process;
+	cia1_pao <= cia1_pra or not cia1_ddra;
+	cia1_pbo <= cia1_prb or not cia1_ddrb;
+	cia2_pao <= cia2_pra or not cia2_ddra;
+	cia2_pbo <= cia2_prb or not cia2_ddrb;
+	irq_cia1 <= '1';
+	irq_cia2 <= '1';
+	sp1_out <= '1';
+	cnt1_out <= '1';
+	sp2_out <= '1';
+	cnt2_out <= '1';
+	pc2_n <= '1';
 
 -- -----------------------------------------------------------------------
 -- 6510 CPU
@@ -1255,7 +1280,9 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 					reset_cnt <= reset_cnt + 1;
 				end if;
 			end if;
-			if reset_n = '0' then
+			-- on the real bus the C64 stays in reset until the bus runs, the cycle is
+			-- aligned to it and the Kawari is locked to the cycle
+			if reset_n = '0' or (ext_bus = '1' and (ext_run = '0' or ext_aligned = '0' or kaw_locked = '0')) then
 				reset_cnt <= 0;
 			end if;
 		end if;

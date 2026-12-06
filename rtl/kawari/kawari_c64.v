@@ -1,0 +1,201 @@
+// Chameleon cartridge-bus C64: the VIC-II Kawari (randyrossi/vicii-kawari, GPL-3)
+// as the video chip of fpga64.
+//
+// clk is the C64 dot clock x4 (the Kawari's clk_dot4x), and fpga64 runs one
+// 32-tick cycle per real phi2 on the same clock. tick is fpga64's cycle position
+// (0 = CYCLE_IDLE0, phi2 low 0-15, high 16-31). The Kawari makes its own phi from
+// its reset point, so it is locked once: its reset is released at tick rel, and if
+// its phi then rises anywhere but tick 16, rel is corrected and it is reset again.
+//
+// Bus mapping (Kawari timing, DATA_DAV = 0):
+//  - fetch address: vaddr, valid from tick 3 (phi2 low) / 19 (phi2 high)
+//  - fetch data: fpga64's VIC slots end on tick 15 / 31, latched there; the Kawari
+//    samples it at the end of tick 16 / 0
+//  - register access: the CPU's chip select, r/w, address and data are held from
+//    tick 18 to tick 2, so the Kawari latches the address in phi2 high and commits
+//    a write on tick 0, as on a real bus where they stay valid past phi2 fall
+module kawari_c64(
+    input             clk,
+    input             enable,      // 0 = hold the Kawari in reset (no locked bus yet)
+    input       [4:0] tick,
+    input             pal,         // 1 = 6569 (PAL), 0 = 6567R8 (NTSC)
+
+    input             cs,          // CPU/DMA access to $D000-$D3FF (buslogic cs_vic)
+    input             we,
+    input       [5:0] a,
+    input       [7:0] d,
+    output      [7:0] q,
+
+    input      [11:0] mdata,       // {colour nibble, data} of the VIC fetch
+    output     [13:0] vaddr,
+
+    output            aec,
+    output            ba,
+    output            irq_n,
+    input             lp_n,
+
+    output      [3:0] color,
+    output reg        hsync,
+    output reg        vsync,
+    output reg        hblank,
+    output reg        vblank,
+
+    output reg        locked,
+    output reg  [6:0] relocks,
+    output     [31:0] dbg
+);
+
+// ---------------------------------------------------------------- phase lock
+reg       rst_req = 1'b1;
+reg [4:0] rel = 5'd3;
+reg [1:0] st = 2'd0;
+wire      kphi;
+reg       kphi_d = 1'b0;
+wire      rise = kphi & ~kphi_d;
+
+initial begin
+    locked = 1'b0;
+    relocks = 7'd0;
+end
+
+always @(posedge clk) begin
+    kphi_d <= kphi;
+    case (st)
+    2'd0: begin
+        rst_req <= 1'b1;
+        locked <= 1'b0;
+        if (enable && tick == rel) begin
+            rst_req <= 1'b0;
+            st <= 2'd1;
+        end
+    end
+    default: if (rise) begin
+        if (tick == 5'd16) begin
+            locked <= 1'b1;
+            st <= 2'd2;
+        end else begin
+            // first rise after a release: the release tick is wrong. While
+            // running: fpga64 was re-aligned, the release tick still holds.
+            if (st == 2'd1)
+                rel <= rel + 5'd16 - tick;
+            rst_req <= 1'b1;
+            locked <= 1'b0;
+            relocks <= relocks + 7'd1;
+            st <= 2'd0;
+        end
+    end
+    endcase
+    if (!enable) begin
+        st <= 2'd0;
+        rst_req <= 1'b1;
+        locked <= 1'b0;
+    end
+end
+
+// ---------------------------------------------------------------- bus
+reg        ce_h = 1'b1;
+reg        rw_h = 1'b1;
+reg  [5:0] adi_h = 6'd0;
+reg  [7:0] wd_h = 8'hff;
+reg [11:0] md_r = 12'hfff;
+
+always @(posedge clk) begin
+    if (tick == 5'd18) begin
+        ce_h <= ~cs;
+        rw_h <= ~we;
+        adi_h <= a;
+        wd_h <= d;
+    end else if (tick == 5'd2) begin
+        ce_h <= 1'b1;
+    end
+    if (tick == 5'd15 || tick == 5'd31)
+        md_r <= mdata;
+end
+
+wire [11:0] dbi = (!ce_h && !rw_h) ? {md_r[11:8], wd_h} : md_r;
+
+
+wire        irq;
+wire        aec_k;
+wire  [9:0] xpos;
+wire  [8:0] ry;
+
+assign aec = aec_k;
+assign irq_n = ~irq;
+
+vicii vic_inst (
+    .standard_sw(pal),
+    .rst(),
+    .rst_req(rst_req),
+    .clk_dot4x(clk),
+    .stall(1'b0),
+    .clk_phi(kphi),
+    .phi2_l(),
+    .phi2_p(),
+    .phi2_h(),
+    .phi2_n(),
+    .clk_col16x(1'b0),
+    .ado(),
+    .adi(adi_h),
+    .dbo(q),
+    .dbi(dbi),
+    .ce(ce_h),
+    .rw(rw_h),
+    .irq(irq),
+    .lp(lp_n),
+    .aec(aec_k),
+    .ba_d2(ba),
+    .ras(),
+    .cas(),
+    .cas_glitch(),
+    .cas_glitch_disable(1'b1),
+    .ls245_data_dir(),
+    .ls245_addr_dir(),
+    .vic_write_db(),
+    .vic_write_ab(),
+    .rw_ctl(),
+    .nat_color(color),
+    .nat_xpos(xpos),
+    .nat_raster_y(ry),
+    .nat_vaddr(vaddr),
+    .chip()
+);
+
+// debug: what the Kawari sees on the tick a register write commits
+reg  [7:0] dbg_wcnt = 8'd0;
+reg  [7:0] dbg_wa = 8'd0;
+reg  [7:0] dbg_wd = 8'd0;
+reg  [7:0] dbg_rcnt = 8'd0;
+always @(posedge clk) begin
+    if (tick == 5'd0 && !ce_h) begin
+        if (!rw_h) begin
+            dbg_wcnt <= dbg_wcnt + 8'd1;
+            dbg_wa <= {aec_k, ba, adi_h};
+            dbg_wd <= dbi[7:0];
+        end else
+            dbg_rcnt <= dbg_rcnt + 8'd1;
+    end
+end
+assign dbg = {dbg_wd, dbg_wa, dbg_wcnt, dbg_rcnt};
+
+// ---------------------------------------------------------------- native sync
+// Same positions as the core's previous VIC (its raster X is the sprite X + 7).
+always @(posedge clk) begin
+    if (xpos == 10'd389) hblank <= 1'b1;
+    else if (xpos == 10'd489) hblank <= 1'b0;
+    if (xpos == 10'd409) hsync <= 1'b1;
+    else if (xpos == 10'd445) hsync <= 1'b0;
+    if (pal) begin
+        if (ry == 9'd300) vblank <= 1'b1;
+        else if (ry == 9'd16) vblank <= 1'b0;
+        if (ry == 9'd308) vsync <= 1'b1;
+        else if (ry == 9'd1) vsync <= 1'b0;
+    end else begin
+        if (ry == 9'd13) vblank <= 1'b1;
+        else if (ry == 9'd25) vblank <= 1'b0;
+        if (ry == 9'd17) vsync <= 1'b1;
+        else if (ry == 9'd20) vsync <= 1'b0;
+    end
+end
+
+endmodule
