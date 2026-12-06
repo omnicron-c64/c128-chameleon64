@@ -107,6 +107,17 @@ module c64_mist_top(
 	input   [7:0] DBG_WDATA,
 	output  [7:0] DBG_RDATA,
 	output        DBG_ACK,
+	// real C64 bus (cartridge mode)
+	input         DOTCLK,
+	input         BUS_PHI_TOG,
+	input         BUS_RUN,
+	output        BUS_CS,
+	output        BUS_WE,
+	output [15:0] BUS_A,
+	output  [7:0] BUS_D,
+	input   [7:0] BUS_Q,
+	input         BUS_IRQ_N,
+	input         BUS_NMI_N,
 `endif
 	input         UART_RX,
 	output        UART_TX
@@ -219,6 +230,16 @@ c64_mist (
 	.DBG_WDATA(DBG_WDATA),
 	.DBG_RDATA(DBG_RDATA),
 	.DBG_ACK(DBG_ACK),
+	.DOTCLK(DOTCLK),
+	.BUS_PHI_TOG(BUS_PHI_TOG),
+	.BUS_RUN(BUS_RUN),
+	.BUS_CS(BUS_CS),
+	.BUS_WE(BUS_WE),
+	.BUS_A(BUS_A),
+	.BUS_D(BUS_D),
+	.BUS_Q(BUS_Q),
+	.BUS_IRQ_N(BUS_IRQ_N),
+	.BUS_NMI_N(BUS_NMI_N),
 `endif
 `ifdef CLOCK_IN_50
 	.CLOCK_IN(CLOCK_50),

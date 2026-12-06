@@ -210,6 +210,29 @@ architecture rtl of chameleon64_top is
 	signal iec_atn_out_r : std_logic;
 	signal iec_dat_out_r : std_logic;
 	signal iec_clk_out_r : std_logic;
+
+-- real C64 bus
+	signal phi_end_1 : std_logic;
+	signal bus_phi_tog : std_logic := '0';
+	signal bus_irq_n : std_logic;
+	signal bus_ba : std_logic;
+	signal io_cs, io_we : std_logic;
+	signal io_a : unsigned(15 downto 0);
+	signal io_d, io_q : unsigned(7 downto 0);
+	signal guest_cs, guest_we : std_logic;
+	signal guest_a : std_logic_vector(15 downto 0);
+	signal guest_d : std_logic_vector(7 downto 0);
+	signal bus_run : std_logic := '0';
+	signal init_idx : integer range 0 to 15 := 0;
+	signal init_cs : std_logic := '0';
+	signal init_a : unsigned(15 downto 0) := (others => '0');
+	signal init_d : unsigned(7 downto 0) := (others => '0');
+	signal init_wait : unsigned(23 downto 0) := (others => '0');
+	type init_list_t is array(0 to 7) of unsigned(23 downto 0);
+	-- real VIC: screen off (no badlines, BA stays high), no sprites, no IRQs; real SID silent;
+	-- real CIA interrupts masked (the KERNAL sets them up again)
+	constant init_list : init_list_t := (
+		X"D0110B", X"D01500", X"D01A00", X"D0190F", X"D41800", X"DC0D7F", X"DD0D7F", X"D0110B");
 begin
 
 rtc_cs<='0';
@@ -282,8 +305,8 @@ rtc_cs<='0';
 	generic map (
 		enable_docking_station => true,
 		enable_docking_irq => true,
-		enable_c64_joykeyb => true,
-		enable_c64_4player => true,
+		enable_c64_joykeyb => false,  -- the bus now carries the C64 core's SID/CIA accesses
+		enable_c64_4player => false,
 		enable_raw_spi => true,
 		enable_iec_access =>true
 	)
@@ -352,6 +375,16 @@ rtc_cs<='0';
 		keys => c64_keys(63 downto 0),
 		restore_key_n => c64_restore_key_n,
 		c64_nmi_n => c64_nmi_n,
+
+		-- C64 bus: one access per phi2 cycle (Ultimax, 6510 halted by DMA)
+		phi_end_1 => phi_end_1,
+		c64_irq_n => bus_irq_n,
+		c64_ba => bus_ba,
+		c64_cs => io_cs,
+		c64_we => io_we,
+		c64_a => io_a,
+		c64_d => io_d,
+		c64_q => io_q,
 
 		amiga_reset_n => amiga_reset_n,
 		amiga_trigger => amiga_key_stb,
@@ -507,6 +540,16 @@ rtc_cs<='0';
 		C64_RESTORE_N => c64_keys(64),
 		C64_FREEZE_N => freeze_button_n, -- middle button
 		C64_RESET_N => button_reset_n,    -- right button: C64 reset, disk stays mounted
+		DOTCLK => dotclock_n,
+		BUS_PHI_TOG => bus_phi_tog,
+		BUS_RUN => bus_run,
+		BUS_CS => guest_cs,
+		BUS_WE => guest_we,
+		BUS_A => guest_a,
+		BUS_D => guest_d,
+		BUS_Q => std_logic_vector(io_q),
+		BUS_IRQ_N => bus_irq_n,
+		BUS_NMI_N => c64_nmi_n,
 		DBG_REQ => usb_req,
 		DBG_WE => usb_we,
 		DBG_ADDR => std_logic_vector(usb_a),
@@ -528,6 +571,44 @@ rtc_cs<='0';
 		UART_TX => open
 	);
 	
+	-- Real C64 bus. After the C64's clock is found, the init list is written (one
+	-- write per phi2 cycle, started only while BA is high), then the C64 core owns the
+	-- bus: its address/data are taken as they are; chameleon_io samples them in step.
+	process(clk_100)
+	begin
+		if rising_edge(clk_100) then
+			if phi_end_1 = '1' then
+				bus_phi_tog <= not bus_phi_tog;
+			end if;
+			if reset = '1' or no_clock = '1' then
+				bus_run <= '0';
+				init_idx <= 0;
+				init_cs <= '0';
+				init_wait <= (others => '0');
+			elsif bus_run = '0' and phi_end_1 = '1' then
+				init_cs <= '0';
+				if init_wait(16) = '0' then
+					init_wait <= init_wait + 1;      -- 65536 phi2 cycles (~66 ms) after the C64 clock appears
+				elsif init_cs = '0' and bus_ba = '1' then
+					init_a <= init_list(init_idx)(23 downto 8);
+					init_d <= init_list(init_idx)(7 downto 0);
+					init_cs <= '1';
+				elsif init_cs = '1' then
+					if init_idx = 7 then
+						bus_run <= '1';
+					else
+						init_idx <= init_idx + 1;
+					end if;
+				end if;
+			end if;
+		end if;
+	end process;
+
+	io_cs <= init_cs when bus_run = '0' else guest_cs;
+	io_we <= '1' when bus_run = '0' else guest_we;
+	io_a  <= init_a when bus_run = '0' else unsigned(guest_a);
+	io_d  <= init_d when bus_run = '0' else unsigned(guest_d);
+
 	-- Track OSD visibility: same decode as the guest's osd.v (0x40 off / 0x41 on, on SS3).
 	process(spi_clk_int, spi_ss3)
 	begin

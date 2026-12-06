@@ -57,6 +57,17 @@ port
 	DBG_WDATA     : in  std_logic_vector(7 downto 0) := (others => '0');
 	DBG_RDATA     : out std_logic_vector(7 downto 0);
 	DBG_ACK       : out std_logic;
+	-- real C64 bus (cartridge mode)
+	DOTCLK        : in  std_logic := '0';  -- C64 dot clock from the cartridge port
+	BUS_PHI_TOG   : in  std_logic := '0';
+	BUS_RUN       : in  std_logic := '1';
+	BUS_CS        : out std_logic;
+	BUS_WE        : out std_logic;
+	BUS_A         : out std_logic_vector(15 downto 0);
+	BUS_D         : out std_logic_vector(7 downto 0);
+	BUS_Q         : in  std_logic_vector(7 downto 0) := (others => '1');
+	BUS_IRQ_N     : in  std_logic := '1';
+	BUS_NMI_N     : in  std_logic := '1';
 	-- Clocks
    CLOCK_IN   : in    std_logic;
 
@@ -454,6 +465,10 @@ end component progressbar;
 	signal dbg_turbo_en   : std_logic;
 	signal dbg_vs_d       : std_logic := '0';
 	signal turbo_sel_eff  : std_logic_vector(1 downto 0);
+	signal dot_locked     : std_logic;
+	signal dbg_ext        : std_logic_vector(31 downto 0);
+	signal bus_a_u        : unsigned(15 downto 0);
+	signal bus_d_u        : unsigned(7 downto 0);
 	signal drv_mtr        : std_logic_vector(DRIVE_N-1 downto 0) := (others => '0');
 	signal drv_mtr_s      : std_logic_vector(1 downto 0) := "00";
 	signal drv_cycleD     : std_logic := '0';
@@ -1266,31 +1281,8 @@ begin
 
 	pll_rom_q <= q_reconfig_pal(0) when ntsc_init_mode_d2 = '0' else q_reconfig_ntsc(0);
 
-	pll_c64_reconfig : entity work.pll_c64_reconfig
-	port map (
-		busy => pll_reconfig_busy,
-		clock  => clk32,
-		counter_param => (others => '0'),
-		counter_type => (others => '0'),
-		data_in => (others => '0'),
-		pll_areset => pll_areset,
-		pll_areset_in  => '0',
-		pll_configupdate => pll_configupdate,
-		pll_scanclk => pll_scanclk,
-		pll_scanclkena => pll_scanclkena,
-		pll_scandata => pll_scandata,
-		pll_scandataout => pll_scandataout,
-		pll_scandone => pll_scandone,
-		read_param => '0',
-		reconfig => pll_reconfig,
-		reset => pll_reconfig_reset,
-		reset_rom_address => '0',
-		rom_address_out => pll_rom_address,
-		rom_data_in => pll_rom_q,
-		write_from_rom => pll_write_from_rom,
-		write_param  => '0',
-		write_rom_ena => pll_write_rom_ena
-	);
+	-- no PLL reconfiguration: the C64 clock is locked to the real C64's dot clock
+	pll_reconfig_busy <= '0';
 
 	process(clk32)
 	begin
@@ -1332,19 +1324,13 @@ begin
 	end process;
 
 	-- clock for C64 and SDRAM
-	pll : entity work.pll_c64
+	pll : entity work.dotpll
 	port map(
-		inclk0 => CLOCK_IN,
+		inclk0 => DOTCLK,
 		c0 => SDRAM_CLK,
 		c1 => clk_c64,
 		c2 => clk_ram,
-		areset => pll_areset,
-		scanclk => pll_scanclk,
-		scandata => pll_scandata,
-		scanclkena => pll_scanclkena,
-		configupdate => pll_configupdate,
-		scandataout => pll_scandataout,
-		scandone => pll_scandone
+		locked => dot_locked
 	);
 
 	-- clock for 1541
@@ -1355,10 +1341,10 @@ begin
 		locked => pll_locked
 	);
 
-	process(clk_c64, pll_locked)
+	process(clk_c64, pll_locked, dot_locked)
 	begin
 		-- FPGA startup
-		if pll_locked = '0' then
+		if pll_locked = '0' or dot_locked = '0' then
 			reset_n <= '0';
 			reset_counter <= 1000000;
 		elsif rising_edge(clk_c64) then
@@ -1520,7 +1506,7 @@ begin
 	port map(
 		clk32 => clk_c64,
 		reset_n => reset_n,
-		turbo_sel => turbo_sel_eff,
+		turbo_sel => "00",              -- no turbo: the CPU runs in lockstep with the real C64
 		kbd_clk => not ps2_clk,
 		kbd_dat => ps2_dat,
 
@@ -1622,6 +1608,17 @@ begin
 		todclk => todclk,
 		cia_mode => st_cia_mode,
 		disk_num => open,
+		ext_bus     => '1',
+		ext_run     => BUS_RUN,
+		ext_phi_tog => BUS_PHI_TOG,
+		ext_cs      => BUS_CS,
+		ext_we      => BUS_WE,
+		ext_a       => bus_a_u,
+		ext_d       => bus_d_u,
+		ext_q       => unsigned(BUS_Q),
+		ext_irq_n   => BUS_IRQ_N,
+		ext_nmi_n   => BUS_NMI_N,
+		dbgExt      => dbg_ext,
 
 		cass_motor => cass_motor,
 		cass_write => cass_write,
@@ -2013,6 +2010,16 @@ begin
 							dbg_rd <= dbg_iec_hold & dbg_turbo_en & "0000" & turbo_sel_eff;
 						elsif DBG_ADDR(7 downto 0) = x"10" then
 							dbg_rd <= "000000" & dbg_turbo;
+						elsif DBG_ADDR(7 downto 0) = x"20" then
+							dbg_rd <= dbg_ext(7 downto 0);
+						elsif DBG_ADDR(7 downto 0) = x"21" then
+							dbg_rd <= dbg_ext(15 downto 8);
+						elsif DBG_ADDR(7 downto 0) = x"22" then
+							dbg_rd <= dbg_ext(23 downto 16);
+						elsif DBG_ADDR(7 downto 0) = x"23" then
+							dbg_rd <= dbg_ext(31 downto 24);
+						elsif DBG_ADDR(7 downto 0) = x"24" then
+							dbg_rd <= "0000000" & dot_locked;
 						elsif DBG_ADDR(7 downto 0) = x"02" then
 							dbg_rd <= std_logic_vector(dbg_cpu_io);
 						elsif DBG_ADDR(7 downto 0) = x"03" then
@@ -2075,6 +2082,8 @@ begin
 
 	DBG_RDATA <= dbg_rd;
 	DBG_ACK   <= dbg_ack_r;
+	BUS_A <= std_logic_vector(bus_a_u);
+	BUS_D <= std_logic_vector(bus_d_u);
 
 	-- TAP playback controller
 	process(clk_c64, reset_n)

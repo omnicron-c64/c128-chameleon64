@@ -3,7 +3,7 @@ set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) build_i
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/fpga64_demistify.qip]
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/mist-modules/mist.qip]
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/pll.qip]
-set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/pll_c64.qip]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/dotpll.vhd]
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/pll_c64_reconfig.qip]
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/rom_reconfig_pal.qip]
 set_global_assignment -name QIP_FILE [file join $::quartus(qip_path) rtl/mist/cyc3/rom_reconfig_ntsc.qip]

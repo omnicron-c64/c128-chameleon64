@@ -174,7 +174,21 @@ entity fpga64_sid_iec is
 		cass_sense  : in  std_logic;
 		cass_read   : in  std_logic;
 
-		disk_num    : out std_logic_vector(7 downto 0)
+		disk_num    : out std_logic_vector(7 downto 0);
+
+		-- Real C64 bus (Chameleon in a C64, 6510 halted): SID and CIA accesses go to
+		-- the real chips through chameleon_io, one access per (locked) phi2 cycle.
+		ext_bus     : in  std_logic := '0';    -- 1 = use the real SID/CIAs
+		ext_run     : in  std_logic := '1';    -- 0 = real bus still being initialised
+		ext_phi_tog : in  std_logic := '0';    -- toggles at chameleon_io phi_end_1 (async)
+		ext_cs      : out std_logic;
+		ext_we      : out std_logic;
+		ext_a       : out unsigned(15 downto 0);
+		ext_d       : out unsigned(7 downto 0);
+		ext_q       : in  unsigned(7 downto 0) := (others => '1');
+		ext_irq_n   : in  std_logic := '1';    -- real /IRQ (CIA 1), async
+		ext_nmi_n   : in  std_logic := '1';    -- real /NMI (CIA 2 + Restore), async
+		dbgExt      : out std_logic_vector(31 downto 0)
 );
 end fpga64_sid_iec;
 
@@ -195,6 +209,20 @@ architecture rtl of fpga64_sid_iec is
 
 	signal sysCycle : sysCycleDef := sysCycleDef'low;
 	signal sysCycleCnt : unsigned(2 downto 0);
+
+	-- real C64 bus
+	signal ext_phi_s   : std_logic_vector(2 downto 0) := "000";
+	signal ext_evt     : std_logic;
+	signal ext_aligned : std_logic := '0';
+	signal ext_misalign: unsigned(7 downto 0) := (others => '0');
+	signal ext_acc_cnt : unsigned(15 downto 0) := (others => '0');
+	signal ext_sel     : std_logic;
+	signal ext_cs_r    : std_logic := '0';
+	signal ext_irq_s   : std_logic_vector(1 downto 0) := "11";
+	signal ext_nmi_s   : std_logic_vector(1 downto 0) := "11";
+	signal cia2DoBus   : unsigned(7 downto 0);
+	signal sidDataBus  : unsigned(7 downto 0);
+	signal cia1DoBus   : unsigned(7 downto 0);
 	signal phi0_cpu : std_logic;
 	signal cpuHasBus : std_logic;
 
@@ -448,16 +476,67 @@ begin
 -- System state machine, controls bus accesses
 -- and triggers enables of other components
 -- -----------------------------------------------------------------------
+	-- On the real bus clk32 is the C64 dot clock x4, so a cycle is exactly 32 ticks
+	-- of real phi2. Once, the cycle is placed so that tick 0 (CPU latch, new
+	-- address) falls just after chameleon_io's phi_end_1: read data from the real
+	-- chips is then valid and the next address is out before chameleon_io samples it.
+	ext_evt <= ext_phi_s(2) xor ext_phi_s(1);
 	process(clk32)
 	begin
 		if rising_edge(clk32) then
+			ext_phi_s <= ext_phi_s(1 downto 0) & ext_phi_tog;
 			if sysCycle = sysCycleDef'high then
 				sysCycle <= sysCycleDef'low;
 			else
 				sysCycle <= sysCycleDef'succ(sysCycle);
 			end if;
+			if ext_bus = '1' and ext_evt = '1' then
+				if ext_aligned = '0' then
+					sysCycle <= CYCLE_IDLE1;           -- this tick becomes tick 0
+					ext_aligned <= '1';
+				elsif sysCycle /= CYCLE_IDLE0 and sysCycle /= CYCLE_IDLE1 and sysCycle /= CYCLE_CPUF then
+					-- more than one tick off (should never happen while the PLL is locked)
+					ext_misalign <= ext_misalign + 1;
+					ext_aligned <= '0';
+				end if;
+			end if;
 		end if;
 	end process;
+
+	-- I/O chips on the real bus: SID $D400-$D7FF, CIA 1 $DC00, CIA 2 $DD00, when I/O is
+	-- banked in. Decided on tick 0 from the new CPU address; a read is only issued
+	-- while BA is high (a halted read is not on the bus once AEC drops).
+	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 10) = "01" or busAddr(11 downto 8) = X"C" or
+	                                       busAddr(11 downto 8) = X"D") else '0';
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			if sysCycle = CYCLE_IDLE0 then
+				ext_cs_r <= '0';
+				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and
+				   ext_sel = '1' and (cpuWe = '1' or baLoc = '1') then
+					ext_cs_r <= '1';
+					ext_acc_cnt <= ext_acc_cnt + 1;
+				end if;
+			end if;
+			ext_irq_s <= ext_irq_s(0) & ext_irq_n;
+			ext_nmi_s <= ext_nmi_s(0) & ext_nmi_n;
+		end if;
+	end process;
+	ext_cs <= ext_cs_r;
+	ext_we <= busWe;
+	ext_a  <= busAddr;
+	ext_d  <= busDo;
+	dbgExt <= std_logic_vector(ext_acc_cnt) & std_logic_vector(ext_misalign) &
+	          ext_aligned & ext_run & ext_bus & ext_irq_s(1) & ext_nmi_s(1) & "000";
+
+	-- read data: the real chip's byte for SID/CIA 1/CIA 2. $DD00 bits 7/6 (serial
+	-- DATA/CLK in) also see the FPGA 1541, via the shadow CIA 2's input latch.
+	sidDataBus <= ext_q when ext_bus = '1' and cs_sid = '1' else unsigned(sid_do);
+	cia1DoBus  <= ext_q when ext_bus = '1' else cia1Do;
+	cia2DoBus  <= cia2Do when ext_bus = '0' else
+	              (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
+	                 when busAddr(3 downto 0) = X"0" else ext_q;
 
 	iecClock: process(clk32)
 	begin
@@ -661,10 +740,10 @@ begin
 		busData => din,
 		vicAddr => vicAddr,
 		vicData => vicData,
-		sidData => unsigned(sid_do),
+		sidData => sidDataBus,
 		colorData => colorData,
-		cia1Data => cia1Do,
-		cia2Data => cia2Do,
+		cia1Data => cia1DoBus,
+		cia2Data => cia2DoBus,
 		lastVicData => lastVicDi,
 
 		systemWe => systemWe,
@@ -1131,8 +1210,10 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 -- -----------------------------------------------------------------------
 -- Interrupt lines
 -- -----------------------------------------------------------------------
-	irqLoc <= irq_cia1 and irq_vic and irq_n; 
-	nmiLoc <= irq_cia2 and nmi_n;
+	-- on the real bus the shadow CIAs' interrupts are ignored: the real /IRQ and /NMI
+	-- lines carry CIA 1, CIA 2 and the Restore key
+	irqLoc <= irq_cia1 and irq_vic and irq_n when ext_bus = '0' else ext_irq_s(1) and irq_vic and irq_n;
+	nmiLoc <= irq_cia2 and nmi_n when ext_bus = '0' else ext_nmi_s(1) and nmi_n;
 	freeze_key <= restore_key;
 
 	-- External C64 keyboard: scan the real matrix against CIA1 like the C64 does.
