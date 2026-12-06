@@ -2254,9 +2254,11 @@ begin
 		pix => progress
 	);
 
+	-- The Kawari's hires modes put 2 pixels per dot on the colour stream, so the
+	-- scandoubler samples at 16 MHz (ce_divider 1): up to 1040 samples per line (NTSC).
 	vga_video : mist_video
 	generic map (
-		SD_HCNT_WIDTH => 10,
+		SD_HCNT_WIDTH => 11,
 		COLOR_DEPTH => 8,
 		OSD_COLOR => "011",
 		OSD_AUTO_CE => false,
@@ -2267,6 +2269,7 @@ begin
 	port map (
 		clk_sys     => clk_c64,
 		scanlines   => st_scandoubler_fx,
+		ce_divider  => "001",
 		scandoubler_disable => tv15Khz_mode,
 		ypbpr       => ypbpr,
 		no_csync    => no_csync,

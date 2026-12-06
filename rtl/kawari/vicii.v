@@ -133,6 +133,9 @@ module vicii
            output [9:0] nat_xpos,
            output [8:0] nat_raster_y,
            output [13:0] nat_vaddr,
+           output [17:0] nat_rgb,      // Kawari palette RGB of nat_color, 1 clock later
+           output nat_pal_wr,          // CPU wrote a palette register
+           output nat_hires,           // a hires mode is on (2 pixels per dot)
 `endif
            output [1:0] chip               // exported from registers
        );
@@ -918,6 +921,11 @@ addressgen vic_addressgen(
 assign nat_color = pixel_color3;
 assign nat_xpos = xpos;
 assign nat_raster_y = raster_line;
+`ifdef HIRES_MODES
+assign nat_hires = hires_enabled;
+`else
+assign nat_hires = 1'b0;
+`endif
 `endif
 
 `ifdef HIRES_MODES
@@ -1072,6 +1080,10 @@ registers vic_registers(
               // the active period for whatever video standard we are
               // producing
               .pixel_color3(pixel_color3), // always native
+`ifdef CHAMELEON_NATIVE
+              .nat_rgb(nat_rgb),
+              .nat_pal_wr(nat_pal_wr),
+`endif
 `ifdef LUMACODE
               .lumacode_p1(lumacode_p1),
               .lumacode_p2(lumacode_p2),

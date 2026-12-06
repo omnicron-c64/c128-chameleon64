@@ -484,7 +484,11 @@ architecture rtl of fpga64_sid_iec is
 			ba      : out std_logic;
 			irq_n   : out std_logic;
 			lp_n    : in  std_logic;
+			cpu_rst : in  std_logic;
 			color   : out std_logic_vector(3 downto 0);
+			rgb     : out std_logic_vector(17 downto 0);
+			kpal    : out std_logic;
+			hires   : out std_logic;
 			hsync   : out std_logic;
 			vsync   : out std_logic;
 			hblank  : out std_logic;
@@ -501,6 +505,11 @@ architecture rtl of fpga64_sid_iec is
 	signal kaw_vaddr   : std_logic_vector(13 downto 0);
 	signal kaw_aec     : std_logic;
 	signal kaw_color   : std_logic_vector(3 downto 0);
+	signal kaw_rgb     : std_logic_vector(17 downto 0);
+	signal kaw_kpal    : std_logic;
+	signal pal_r       : unsigned(7 downto 0);
+	signal pal_g       : unsigned(7 downto 0);
+	signal pal_b       : unsigned(7 downto 0);
 	signal kaw_locked  : std_logic;
 	signal kaw_relocks : std_logic_vector(6 downto 0);
 	signal kaw_dbg     : std_logic_vector(31 downto 0);
@@ -904,10 +913,14 @@ begin
 			windex => pal_idx,
 			wrgb => pal_rgb,
 			index => vicColorIndex,
-			r => r,
-			g => g,
-			b => b
+			r => pal_r,
+			g => pal_g,
+			b => pal_b
 		);
+	-- menu palette, or the Kawari's palette once a program has written it (6:6:6)
+	r <= unsigned(std_logic_vector'(kaw_rgb(17 downto 12) & kaw_rgb(17 downto 16))) when kaw_kpal = '1' else pal_r;
+	g <= unsigned(std_logic_vector'(kaw_rgb(11 downto 6)  & kaw_rgb(11 downto 10))) when kaw_kpal = '1' else pal_g;
+	b <= unsigned(std_logic_vector'(kaw_rgb(5 downto 0)   & kaw_rgb(5 downto 4)))   when kaw_kpal = '1' else pal_b;
 -- -----------------------------------------------------------------------
 -- Color RAM
 -- -----------------------------------------------------------------------
@@ -1049,7 +1062,11 @@ begin
 			ba => baVic,
 			irq_n => irq_vic,
 			lp_n => cia1_pbi(4),
+			cpu_rst => reset,
 			color => kaw_color,
+			rgb => kaw_rgb,
+			kpal => kaw_kpal,
+			hires => open,
 			hsync => vicHSync,
 			vsync => vicVSync,
 			hblank => vicHBlank,

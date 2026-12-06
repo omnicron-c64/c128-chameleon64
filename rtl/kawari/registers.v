@@ -105,6 +105,12 @@ module registers
            // pixel_color3 is from native res pixel sequencer and should be used
            // to look up luma/phase/chroma values
            input [3:0] pixel_color3,
+`ifdef CHAMELEON_NATIVE
+           // Chameleon: palette RGB of pixel_color3 (1 clock later), and a pulse
+           // for every CPU write to the palette registers
+           output [17:0] nat_rgb,
+           output nat_pal_wr,
+`endif
 `ifdef LUMACODE
            input [1:0] lumacode_p1,
            input [1:0] lumacode_p2,
@@ -407,15 +413,31 @@ COLOR_REGS color_regs(clk_dot4x,
                       color_regs_data_in_a,
                       color_regs_data_out_a,
                       1'b0, // we never write to port b
+`ifdef CHAMELEON_NATIVE
+                      // Chameleon: look up the native pixel stream, which includes hires pixels
+                      clk_dot4x,
+                      pixel_color3,
+`else
                       clk_dvi,
 `ifdef NEED_RGB
                       pixel_color4, // read addr for color lookups
 `else
                       4'b0,
 `endif
+`endif
                       24'b0, // we never write to port b
                       color_regs_data_out_b // read value for color lookups
                      );
+`endif
+
+`ifdef CHAMELEON_NATIVE
+`ifdef CONFIGURABLE_RGB
+assign nat_rgb = color_regs_data_out_b[23:6];
+assign nat_pal_wr = color_regs_wr_a;
+`else
+assign nat_rgb = 18'b0;
+assign nat_pal_wr = 1'b0;
+`endif
 `endif
 
 // Lumacode : pixel_color3 is an index from 0-15
@@ -1203,8 +1225,10 @@ begin
                             /* 0x3f */ `VIDEO_MEM_FLAGS:
                             case (dbi[7:0])
                                 /* "V" */ 8'd86:
-                                    if (extra_regs_activation_ctr == 2'd0)
-                                        extra_regs_activation_ctr <= extra_regs_activation_ctr + 2'b1;
+                                    // Chameleon: "V" always starts a new sequence (upstream only
+                                    // counted it from 0, and the counter was left at 3 after an
+                                    // activation, so the first unlock after a deactivation failed)
+                                    extra_regs_activation_ctr <= 2'd1;
                                 /* "I" */ 8'd73:
                                     if (extra_regs_activation_ctr == 2'd1)
                                         extra_regs_activation_ctr <= extra_regs_activation_ctr + 2'b1;
@@ -1217,11 +1241,12 @@ begin
                                         extra_regs_activation_ctr <= 2'd0;
                                 /* "2" */ 8'd50:
                                     // extensions_lock must CLOSED
+                                    begin
                                     if (extra_regs_activation_ctr == 2'd3
                                             && ~extensions_lock)
                                         extra_regs_activated <= 1'b1;
-                                    else
-                                        extra_regs_activation_ctr <= 2'd0;
+                                    extra_regs_activation_ctr <= 2'd0;
+                                    end
                                 default:
                                     extra_regs_activation_ctr <= 2'd0;
                             endcase

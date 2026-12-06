@@ -43,6 +43,19 @@
 `define FLASH_PAGE_RESET   6'b0
 `endif // EFINIX
 `else
+`ifdef WITH_8K
+// Chameleon: 8K video RAM (addresses wrap at 8K, as the 4K build wraps at 4K)
+`define VIDEO_RAM_WIDTH    13
+`define VIDEO_RAM_HI_WIDTH 5
+`define VIDEO_RAM_HI_RANGE 4:0
+`define VIDEO_RAM_LO_PAD   5'b0
+`define VIDEO_RAM_MUX
+`define BIT_EXT_64K
+`define BIT_EXT2_64K
+`define BIT_EXT3_64K
+`define FLASH_PAGE_RANGE   3:0
+`define FLASH_PAGE_RESET   4'b0
+`else
 `ifdef WITH_4K
 `define VIDEO_RAM_WIDTH    12
 `define VIDEO_RAM_HI_WIDTH 4
@@ -72,6 +85,7 @@
 `define FLASH_PAGE_RESET   6'b0
 `endif // EFINIX
 `endif
+`endif // WITH_8K
 
 `endif
 

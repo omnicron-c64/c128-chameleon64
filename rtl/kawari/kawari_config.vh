@@ -24,4 +24,33 @@
 `define NTSC_CAS_FALL_N 0
 `define CAS_GLITCH 9
 `define MUX_ROW 2
+// Kawari extensions: extra registers, 4K video RAM (block RAM), hires modes
+// (80 column text etc.) and a programmable palette. The hires/palette output goes
+// through the core's own video path (nat_* ports), not the Kawari's RGB/DVI modules.
+`define WITH_EXTENSIONS 1
+`define WITH_RAM 1
+// 8K video RAM (Chameleon size, see common.vh): 80 column text needs exactly 8K
+// (charset $0000, screen $1000, colour $1800); 32K/64K do not fit in block RAM
+`define WITH_8K 1
+`define HIRES_MODES 1
+`define HIRES_RESET 1
+`define CONFIGURABLE_RGB 1
+// multiply/divide registers ($D02F-$D033)
+`define WITH_MATH 1
+// identity reported in the extension registers: "CHAM". The Kawari utilities take a
+// 4-character name with no suffix as a known board (the original "MAIN" layout).
+`define VERSION_MAJOR 8'd1
+`define VERSION_MINOR 8'd2
+`define VARIANT_NAME1 8'h43
+`define VARIANT_NAME2 8'h48
+`define VARIANT_NAME3 8'h41
+`define VARIANT_NAME4 8'h4D
+`define VARIANT_SUFFIX_1 8'h0
+`define VARIANT_SUFFIX_2 8'h0
+`define VARIANT_SUFFIX_3 8'h0
+`define VARIANT_SUFFIX_4 8'h0
+`define VARIANT_SUFFIX_5 8'h0
+`define VARIANT_SUFFIX_6 8'h0
+`define VARIANT_SUFFIX_7 8'h0
+`define VARIANT_SUFFIX_8 8'h0
 `endif

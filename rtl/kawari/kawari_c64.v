@@ -14,6 +14,8 @@
 //  - register access: the CPU's chip select, r/w, address and data are held from
 //    tick 18 to tick 2, so the Kawari latches the address in phi2 high and commits
 //    a write on tick 0, as on a real bus where they stay valid past phi2 fall
+`include "common.vh"
+
 module kawari_c64(
     input             clk,
     input             enable,      // 0 = hold the Kawari in reset (no locked bus yet)
@@ -34,7 +36,11 @@ module kawari_c64(
     output            irq_n,
     input             lp_n,
 
+    input             cpu_rst,     // C64 reset: leaves the hires modes (the palette is kept)
     output      [3:0] color,
+    output     [17:0] rgb,         // Kawari palette RGB (6:6:6) of color, 1 clock later
+    output reg        kpal = 1'b0, // 1 = a program has set the Kawari palette: use rgb
+    output            hires,       // a hires mode is on (2 pixels per dot on color)
     output reg        hsync,
     output reg        vsync,
     output reg        hblank,
@@ -123,7 +129,18 @@ wire  [8:0] ry;
 assign aec = aec_k;
 assign irq_n = ~irq;
 
+wire pal_wr;
+// A real VIC-II has no reset pin, so an edited Kawari palette survives a C64 reset;
+// only a core restart brings back the menu palette.
+always @(posedge clk) begin
+    if (pal_wr)
+        kpal <= 1'b1;
+end
+
 vicii vic_inst (
+`ifdef HIRES_RESET
+    .cpu_reset_i(~cpu_rst),
+`endif
     .standard_sw(pal),
     .rst(),
     .rst_req(rst_req),
@@ -154,10 +171,18 @@ vicii vic_inst (
     .vic_write_db(),
     .vic_write_ab(),
     .rw_ctl(),
+`ifdef WITH_EXTENSIONS
+    .spi_lock(1'b0),
+    .extensions_lock(1'b0),      // extensions can be unlocked by software
+    .persistence_lock(1'b0),
+`endif
     .nat_color(color),
     .nat_xpos(xpos),
     .nat_raster_y(ry),
     .nat_vaddr(vaddr),
+    .nat_rgb(rgb),
+    .nat_pal_wr(pal_wr),
+    .nat_hires(hires),
     .chip()
 );
 

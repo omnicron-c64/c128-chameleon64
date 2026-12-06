@@ -1,26 +1,38 @@
 # VIC-II Kawari (https://github.com/randyrossi/vicii-kawari, GPL-3.0), taken from the
 # copy in https://github.com/m1nl/icepi-zero-c64 (gateware/vicii-kawari/hdl, a3a2180).
-# Plain VIC-II build (no extensions/hires/DVI). Local changes, all marked "Chameleon":
+# Build with extensions (4K video RAM, hires modes, programmable palette), no
+# RGB/DVI modules. Local changes, all marked "Chameleon":
 #  - vicii.v / addressgen_spartan.v: CHAMELEON_NATIVE outputs (pixel colour index,
-#    sprite X, raster line, full 14-bit fetch address)
+#    sprite X, raster line, full 14-bit fetch address, palette RGB, hires flag)
 #  - common.vh: includes kawari_config.vh (the build switches)
-#  - registers.v: reset counter driven by rst_req only (as icepi's registers_scaled.v)
-#  - kawari_c64.v: adapter to fpga64 (phase lock, bus timing, native sync)
+#  - registers.v: reset counter driven by rst_req only (as icepi's registers_scaled.v);
+#    palette lookup port reads the native pixel stream (CHAMELEON_NATIVE);
+#    the "VIC2" unlock counter restarts on every "V" and clears after "2"
+#    (upstream left it at 3, so the first unlock after a deactivation failed)
+#  - common.vh: WITH_8K video RAM size
+#  - colorreg.v: palette init file path relative to the Quartus project
+#  - kawari_c64.v: adapter to fpga64 (phase lock, bus timing, native sync, palette select)
+# The Kawari sources use SystemVerilog named task arguments with extensions on.
 set_global_assignment -name SEARCH_PATH [file join $::quartus(qip_path) ]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) kawari_c64.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) vicii.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) addressgen_spartan.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) border.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) bus_access.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) comp_sync.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) cycles.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) divide.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) equalization.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) serration.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) lightpen.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) matrix.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) pixel_sequencer.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) raster.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) registers.v]
-set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) sprites.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) kawari_c64.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vicii.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) addressgen_spartan.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) border.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) bus_access.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) comp_sync.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) cycles.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) divide.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) equalization.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) serration.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) lightpen.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) matrix.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) pixel_sequencer.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) raster.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) registers.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) sprites.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) videoram.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) colorreg.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_addressgen.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_matrix.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_pixel_sequencer.v]
 set_global_assignment -name VERILOG_INCLUDE_FILE [file join $::quartus(qip_path) kawari_config.vh]

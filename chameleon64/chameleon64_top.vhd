@@ -235,6 +235,9 @@ architecture rtl of chameleon64_top is
 	-- real CIA interrupts masked (the KERNAL sets them up again)
 	constant init_list : init_list_t := (
 		X"D0110B", X"D01500", X"D01A00", X"D0190F", X"D41800", X"DC0D7F", X"DD0D7F", X"D0110B");
+	-- an 8-entry table: build it from logic, not one M9K per bit (block RAM is full)
+	attribute romstyle : string;
+	attribute romstyle of init_list : constant is "logic";
 begin
 
 rtc_cs<='0';

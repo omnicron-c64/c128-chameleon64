@@ -43,7 +43,12 @@ module COLOR_REGS
 reg [data_width-1:0] ram_dual_port[2**addr_width-1:0];
 
 `ifndef SIMULATOR_BOARD
+`ifdef CHAMELEON_NATIVE
+  // Chameleon: path relative to the Quartus project directory (chameleon64/)
+  initial $readmemb ("../rtl/kawari/colors.bin", ram_dual_port);
+`else
   initial $readmemb ("colors.bin", ram_dual_port);
+`endif
 `else
   `ifdef HIRES_BITMAP3
     initial $readmemb ("640colors.bin", ram_dual_port);
