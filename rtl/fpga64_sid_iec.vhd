@@ -275,6 +275,7 @@ architecture rtl of fpga64_sid_iec is
 
 	signal baVic: std_logic;
 	signal baLoc: std_logic;
+	signal baCpu: std_logic := '1';
 	signal irqLoc: std_logic;
 	signal nmiLoc: std_logic;
 	signal addrValidVic: std_logic;
@@ -1204,7 +1205,20 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 -- -----------------------------------------------------------------------
 -- 6510 CPU
 -- -----------------------------------------------------------------------
-	baLoc <= baVic and dma_n;
+	-- The Kawari's BA changes at pixel positions, i.e. anywhere in a cycle. The CPU's
+	-- RDY is BA taken once at the start of the cycle (as the 6510 samples RDY in phi1),
+	-- so the real-bus decision on tick 0 and the CPU's read on tick 31 always agree
+	-- (otherwise a read that was not put on the bus could take a stale byte). Safe:
+	-- the VIC only takes the bus 3 cycles after BA falls.
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			if sysCycle = CYCLE_CPUF then
+				baCpu <= baVic;
+			end if;
+		end if;
+	end process;
+	baLoc <= baCpu and dma_n;
 
 	cpu: entity work.cpu_6510
 
