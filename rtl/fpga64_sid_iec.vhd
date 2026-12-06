@@ -276,6 +276,8 @@ architecture rtl of fpga64_sid_iec is
 	signal baVic: std_logic;
 	signal baLoc: std_logic;
 	signal baCpu: std_logic := '1';
+	signal baHist: std_logic_vector(1 downto 0) := "11";
+	signal cpu_rsv: std_logic := '0';
 	signal irqLoc: std_logic;
 	signal nmiLoc: std_logic;
 	signal addrValidVic: std_logic;
@@ -596,8 +598,8 @@ begin
 	end process;
 
 	-- I/O chips on the real bus: SID $D400-$D7FF, CIA 1 $DC00, CIA 2 $DD00, when I/O is
-	-- banked in. Decided on tick 0 from the new CPU address; a read is only issued
-	-- while BA is high (a halted read is not on the bus once AEC drops).
+	-- banked in. Reserved on tick 0 from the new CPU address, issued on tick 8 (see
+	-- CYCLE_IEC0 below); chameleon_io takes cs only in phi2 (MUX_BUS, ~tick 17).
 	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 10) = "01" or busAddr(11 downto 8) = X"C" or
 	                                       busAddr(11 downto 8) = X"D") else '0';
 	-- Tick 0: CPU accesses (address valid from the latch). Tick 2: REU DMA accesses
@@ -618,8 +620,8 @@ begin
 		if rising_edge(clk32) then
 			ext_irq_s <= ext_irq_s(0) & ext_irq_n;
 			ext_nmi_s <= ext_nmi_s(0) & ext_nmi_n;
-			-- snapshot of this cycle's access for the trace (all variants valid by tick 3)
-			if sysCycle = CYCLE_IDLE3 then
+			-- snapshot of this cycle's access for the trace (all variants valid by tick 9)
+			if sysCycle = CYCLE_IEC1 then
 				tr_snap <= std_logic_vector(ext_a_i) & std_logic_vector(ext_d_i) &
 				           ext_we_i & aux_scan & aux_usb & (not dma_n) & ext_cs_r & "000";
 			end if;
@@ -666,17 +668,19 @@ begin
 					if scan_cur = 18 then step := 0; else step := scan_cur + 1; end if;
 					scan_step <= step;
 				end if;
-				-- this cycle
+				-- this cycle: a CPU I/O access reserves the cycle; whether it goes out is
+				-- decided on tick 8, once the Kawari's BA for this cycle is known (tick 4)
 				cpu_go := '0';
 				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and cpu_pause = '0' and
-				   ext_sel = '1' and (cpuWe = '1' or baLoc = '1') then
+				   ext_sel = '1' then
 					cpu_go := '1';
 				end if;
-				ext_cs_r <= cpu_go;
+				cpu_rsv <= cpu_go;
+				ext_cs_r <= '0';
 				aux_scan <= '0';
 				aux_usb <= '0';
 				if cpu_go = '1' then
-					ext_acc_cnt <= ext_acc_cnt + 1;
+					null;
 				elsif ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' then
 					if dbg_bus_req /= dbg_bus_ack_r and aux_usb = '0' then
 						ext_cs_r <= '1';
@@ -716,6 +720,16 @@ begin
 						scan_cur <= 19;
 						aux_a <= X"DC00"; aux_we <= '1'; aux_d <= unsigned(cia1_pao);
 					end if;
+				end if;
+			elsif sysCycle = CYCLE_IEC0 then
+				-- tick 8: a write always goes out; a read while BA is high, and also while
+				-- BA is low but AEC is still high in phi2 (the first 3 BA-low cycles): a
+				-- halted 6510 keeps reading the bus, which matters for read side effects
+				-- ($DC0D/$DD0D). baVic = BA of this cycle, baCpu/baHist = 3 cycles before.
+				if cpu_rsv = '1' and dma_n = '1' and
+				   (cpuWe = '1' or baVic = '1' or baCpu = '1' or baHist /= "00") then
+					ext_cs_r <= '1';
+					ext_acc_cnt <= ext_acc_cnt + 1;
 				end if;
 			elsif sysCycle = CYCLE_IDLE2 and dma_n = '0' then
 				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and ext_sel = '1' and dma_act = '1' then
@@ -1205,16 +1219,17 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 -- -----------------------------------------------------------------------
 -- 6510 CPU
 -- -----------------------------------------------------------------------
-	-- The Kawari's BA changes at pixel positions, i.e. anywhere in a cycle. The CPU's
-	-- RDY is BA taken once at the start of the cycle (as the 6510 samples RDY in phi1),
-	-- so the real-bus decision on tick 0 and the CPU's read on tick 31 always agree
-	-- (otherwise a read that was not put on the bus could take a stale byte). Safe:
-	-- the VIC only takes the bus 3 cycles after BA falls.
+	-- The Kawari changes BA on tick 4 of a cycle (phi1, as a real VIC). The CPU's RDY
+	-- is BA taken once on tick 8 of the same cycle, the tick the real-bus decision is
+	-- made, so that decision and the CPU's read on tick 31 always agree (otherwise a
+	-- read that was not put on the bus could take a stale byte). baHist keeps the two
+	-- cycles before for the AEC-still-high test (VIC takes phi2 3 cycles after BA falls).
 	process(clk32)
 	begin
 		if rising_edge(clk32) then
-			if sysCycle = CYCLE_CPUF then
+			if sysCycle = CYCLE_IEC0 then
 				baCpu <= baVic;
+				baHist <= baHist(0) & baCpu;
 			end if;
 		end if;
 	end process;
