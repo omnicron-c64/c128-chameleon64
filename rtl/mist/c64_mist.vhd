@@ -68,6 +68,10 @@ port
 	BUS_Q         : in  std_logic_vector(7 downto 0) := (others => '1');
 	BUS_IRQ_N     : in  std_logic := '1';
 	BUS_NMI_N     : in  std_logic := '1';
+	BUS_SCAN      : in  std_logic := '0';  -- menu open: scan keyboard/joysticks for it
+	BUS_KEYS      : out std_logic_vector(63 downto 0);
+	BUS_JOY1      : out std_logic_vector(4 downto 0);
+	BUS_JOY2      : out std_logic_vector(4 downto 0);
 	-- Clocks
    CLOCK_IN   : in    std_logic;
 
@@ -467,6 +471,18 @@ end component progressbar;
 	signal turbo_sel_eff  : std_logic_vector(1 downto 0);
 	signal dot_locked     : std_logic;
 	signal dbg_ext        : std_logic_vector(31 downto 0);
+	signal bus_keys_i     : std_logic_vector(63 downto 0);
+	signal bus_joy1_i, bus_joy2_i : std_logic_vector(4 downto 0);
+	signal dbg_force      : std_logic := '0';
+	signal dbg_bus_req    : std_logic := '0';
+	signal dbg_bus_we     : std_logic := '0';
+	signal dbg_bus_a      : unsigned(15 downto 0) := (others => '0');
+	signal dbg_bus_d      : unsigned(7 downto 0) := (others => '0');
+	signal dbg_bus_ack    : std_logic;
+	signal dbg_bus_q      : unsigned(7 downto 0);
+	signal dbg_tr_filt    : unsigned(7 downto 0) := X"D4";
+	signal dbg_tr_q       : std_logic_vector(31 downto 0);
+	signal dbg_tr_idx     : unsigned(7 downto 0);
 	signal bus_a_u        : unsigned(15 downto 0);
 	signal bus_d_u        : unsigned(7 downto 0);
 	signal drv_mtr        : std_logic_vector(DRIVE_N-1 downto 0) := (others => '0');
@@ -1608,7 +1624,7 @@ begin
 		todclk => todclk,
 		cia_mode => st_cia_mode,
 		disk_num => open,
-		ext_bus     => '1',
+		ext_bus     => dot_locked,         -- align only once the dot-clock PLL is locked
 		ext_run     => BUS_RUN,
 		ext_phi_tog => BUS_PHI_TOG,
 		ext_cs      => BUS_CS,
@@ -1619,6 +1635,21 @@ begin
 		ext_irq_n   => BUS_IRQ_N,
 		ext_nmi_n   => BUS_NMI_N,
 		dbgExt      => dbg_ext,
+		ext_scan    => BUS_SCAN,
+		scan_keys_o => bus_keys_i,
+		scan_joy1_o => bus_joy1_i,
+		scan_joy2_o => bus_joy2_i,
+		dbg_force   => dbg_force,
+		dbg_bus_req => dbg_bus_req,
+		dbg_bus_we  => dbg_bus_we,
+		dbg_bus_a   => dbg_bus_a,
+		dbg_bus_d   => dbg_bus_d,
+		dbg_bus_ack => dbg_bus_ack,
+		dbg_bus_q   => dbg_bus_q,
+		dbg_tr_filt => dbg_tr_filt,
+		dbg_tr_rda  => unsigned(DBG_ADDR(9 downto 2)),
+		dbg_tr_q    => dbg_tr_q,
+		dbg_tr_idx  => dbg_tr_idx,
 
 		cass_motor => cass_motor,
 		cass_write => cass_write,
@@ -2001,6 +2032,19 @@ begin
 						if DBG_WE = '1' then
 							if DBG_ADDR(7 downto 0) = x"10" then
 								dbg_turbo <= DBG_WDATA(1 downto 0);
+							elsif DBG_ADDR(7 downto 0) = x"11" then
+								dbg_force <= DBG_WDATA(0);
+							elsif DBG_ADDR(7 downto 0) = x"12" then
+								dbg_tr_filt <= unsigned(DBG_WDATA);
+							elsif DBG_ADDR(7 downto 0) = x"14" then
+								dbg_bus_a(7 downto 0) <= unsigned(DBG_WDATA);
+							elsif DBG_ADDR(7 downto 0) = x"15" then
+								dbg_bus_a(15 downto 8) <= unsigned(DBG_WDATA);
+							elsif DBG_ADDR(7 downto 0) = x"16" then
+								dbg_bus_d <= unsigned(DBG_WDATA);
+							elsif DBG_ADDR(7 downto 0) = x"17" then
+								dbg_bus_we <= DBG_WDATA(0);
+								dbg_bus_req <= not dbg_bus_req;
 							end if;
 						elsif DBG_ADDR(7 downto 0) = x"04" then
 							dbg_rd <= std_logic_vector(dbg_turbo_frm(7 downto 0));
@@ -2010,6 +2054,34 @@ begin
 							dbg_rd <= dbg_iec_hold & dbg_turbo_en & "0000" & turbo_sel_eff;
 						elsif DBG_ADDR(7 downto 0) = x"10" then
 							dbg_rd <= "000000" & dbg_turbo;
+						elsif DBG_ADDR(10) = '1' then
+							case DBG_ADDR(1 downto 0) is
+							when "00" => dbg_rd <= dbg_tr_q(31 downto 24);
+							when "01" => dbg_rd <= dbg_tr_q(23 downto 16);
+							when "10" => dbg_rd <= dbg_tr_q(15 downto 8);
+							when others => dbg_rd <= dbg_tr_q(7 downto 0);
+							end case;
+						elsif DBG_ADDR(7 downto 3) = "00110" then
+							case DBG_ADDR(2 downto 0) is   -- key matrix row r (bit = column)
+							when "000" => dbg_rd <= bus_keys_i(7 downto 0);
+							when "001" => dbg_rd <= bus_keys_i(15 downto 8);
+							when "010" => dbg_rd <= bus_keys_i(23 downto 16);
+							when "011" => dbg_rd <= bus_keys_i(31 downto 24);
+							when "100" => dbg_rd <= bus_keys_i(39 downto 32);
+							when "101" => dbg_rd <= bus_keys_i(47 downto 40);
+							when "110" => dbg_rd <= bus_keys_i(55 downto 48);
+							when others => dbg_rd <= bus_keys_i(63 downto 56);
+							end case;
+						elsif DBG_ADDR(7 downto 0) = x"38" then
+							dbg_rd <= "000" & bus_joy1_i;
+						elsif DBG_ADDR(7 downto 0) = x"39" then
+							dbg_rd <= "000" & bus_joy2_i;
+						elsif DBG_ADDR(7 downto 0) = x"3A" then
+							dbg_rd <= std_logic_vector(dbg_tr_idx);
+						elsif DBG_ADDR(7 downto 0) = x"3B" then
+							dbg_rd <= std_logic_vector(dbg_bus_q);
+						elsif DBG_ADDR(7 downto 0) = x"3C" then
+							dbg_rd <= "000000" & dbg_bus_req & dbg_bus_ack;
 						elsif DBG_ADDR(7 downto 0) = x"20" then
 							dbg_rd <= dbg_ext(7 downto 0);
 						elsif DBG_ADDR(7 downto 0) = x"21" then
@@ -2083,6 +2155,9 @@ begin
 	DBG_RDATA <= dbg_rd;
 	DBG_ACK   <= dbg_ack_r;
 	BUS_A <= std_logic_vector(bus_a_u);
+	BUS_KEYS <= bus_keys_i;
+	BUS_JOY1 <= bus_joy1_i;
+	BUS_JOY2 <= bus_joy2_i;
 	BUS_D <= std_logic_vector(bus_d_u);
 
 	-- TAP playback controller

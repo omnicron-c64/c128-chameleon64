@@ -118,6 +118,10 @@ module c64_mist_top(
 	input   [7:0] BUS_Q,
 	input         BUS_IRQ_N,
 	input         BUS_NMI_N,
+	input         BUS_SCAN,
+	output [63:0] BUS_KEYS,
+	output  [4:0] BUS_JOY1,
+	output  [4:0] BUS_JOY2,
 `endif
 	input         UART_RX,
 	output        UART_TX
@@ -240,6 +244,10 @@ c64_mist (
 	.BUS_Q(BUS_Q),
 	.BUS_IRQ_N(BUS_IRQ_N),
 	.BUS_NMI_N(BUS_NMI_N),
+	.BUS_SCAN(BUS_SCAN),
+	.BUS_KEYS(BUS_KEYS),
+	.BUS_JOY1(BUS_JOY1),
+	.BUS_JOY2(BUS_JOY2),
 `endif
 `ifdef CLOCK_IN_50
 	.CLOCK_IN(CLOCK_50),

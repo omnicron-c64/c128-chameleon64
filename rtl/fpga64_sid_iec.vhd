@@ -188,7 +188,25 @@ entity fpga64_sid_iec is
 		ext_q       : in  unsigned(7 downto 0) := (others => '1');
 		ext_irq_n   : in  std_logic := '1';    -- real /IRQ (CIA 1), async
 		ext_nmi_n   : in  std_logic := '1';    -- real /NMI (CIA 2 + Restore), async
-		dbgExt      : out std_logic_vector(31 downto 0)
+		dbgExt      : out std_logic_vector(31 downto 0);
+		-- Chameleon menu open: scan the real keyboard/joysticks in free cycles for the
+		-- menu and hide them from the C64 program (async input)
+		ext_scan    : in  std_logic := '0';
+		scan_keys_o : out std_logic_vector(63 downto 0);  -- low = pressed, index row*8+col
+		scan_joy1_o : out std_logic_vector(4 downto 0);   -- low active: fire,right,left,down,up
+		scan_joy2_o : out std_logic_vector(4 downto 0);
+		-- USB debug: force the menu scan (CPU paused), one real-bus access, access trace
+		dbg_force   : in  std_logic := '0';
+		dbg_bus_req : in  std_logic := '0';    -- toggle
+		dbg_bus_we  : in  std_logic := '0';
+		dbg_bus_a   : in  unsigned(15 downto 0) := (others => '0');
+		dbg_bus_d   : in  unsigned(7 downto 0) := (others => '0');
+		dbg_bus_ack : out std_logic;
+		dbg_bus_q   : out unsigned(7 downto 0);
+		dbg_tr_filt : in  unsigned(7 downto 0) := (others => '0');  -- address high byte, 0 = all
+		dbg_tr_rda  : in  unsigned(7 downto 0) := (others => '0');
+		dbg_tr_q    : out std_logic_vector(31 downto 0);           -- addr, data, flags
+		dbg_tr_idx  : out unsigned(7 downto 0)
 );
 end fpga64_sid_iec;
 
@@ -223,6 +241,33 @@ architecture rtl of fpga64_sid_iec is
 	signal cia2DoBus   : unsigned(7 downto 0);
 	signal sidDataBus  : unsigned(7 downto 0);
 	signal cia1DoBus   : unsigned(7 downto 0);
+	signal ext_scan_s  : std_logic_vector(1 downto 0) := "00";
+	signal scan_on_d   : std_logic := '0';
+	signal scan_restore: std_logic := '0';
+	signal aux_scan    : std_logic := '0';
+	signal aux_usb     : std_logic := '0';
+	signal aux_cyc     : std_logic;
+	signal cpu_pause   : std_logic;
+	signal ext_we_i    : std_logic;
+	signal ext_a_i     : unsigned(15 downto 0);
+	signal ext_d_i     : unsigned(7 downto 0);
+	signal scan_keys_d : std_logic_vector(63 downto 0) := (others => '1');
+	signal scan_wait   : unsigned(12 downto 0) := (others => '0');
+	signal scan_keys_out : std_logic_vector(63 downto 0) := (others => '1');
+	signal dbg_bus_ack_r : std_logic := '0';
+	signal dbg_bus_q_r : unsigned(7 downto 0) := (others => '1');
+	type tr_ram_t is array(0 to 255) of std_logic_vector(31 downto 0);
+	signal tr_ram      : tr_ram_t;
+	signal tr_snap     : std_logic_vector(31 downto 0) := (others => '0');
+	signal tr_idx      : unsigned(7 downto 0) := (others => '0');
+	signal scan_cur    : integer range 0 to 19 := 0;
+	signal scan_step   : integer range 0 to 18 := 0;
+	signal aux_a       : unsigned(15 downto 0) := X"DC00";
+	signal aux_we      : std_logic := '0';
+	signal aux_d       : unsigned(7 downto 0) := X"FF";
+	signal scan_keys   : std_logic_vector(63 downto 0) := (others => '1');
+	signal scan_j1     : std_logic_vector(4 downto 0) := (others => '1');
+	signal scan_j2     : std_logic_vector(4 downto 0) := (others => '1');
 	signal phi0_cpu : std_logic;
 	signal cpuHasBus : std_logic;
 
@@ -508,32 +553,152 @@ begin
 	-- while BA is high (a halted read is not on the bus once AEC drops).
 	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 10) = "01" or busAddr(11 downto 8) = X"C" or
 	                                       busAddr(11 downto 8) = X"D") else '0';
+	-- Tick 0: CPU accesses (address valid from the latch). Tick 2: REU DMA accesses
+	-- (the REU sets its address on tick 1). Cycles without either are "aux" cycles:
+	-- a USB debug access, the menu scanner, or the $DC00 restore after the menu.
+	-- While the menu is open the CPU is paused (no enables), so the scanner has the
+	-- bus to itself: 8 x (write $DC00 column, read $DC01 rows), then $DC00=$FF and
+	-- reads of $DC00 (joystick 2) and $DC01 (joystick 1). A key only counts once it
+	-- is seen in two rounds in a row. When the menu closes, the program's $DC00
+	-- (shadow CIA 1 port A) is written back.
+	cpu_pause <= ext_scan_s(1);
 	process(clk32)
+		variable cpu_go : std_logic;
+		variable step   : integer range 0 to 18;
+		variable rec    : std_logic;
 	begin
 		if rising_edge(clk32) then
+			ext_irq_s <= ext_irq_s(0) & ext_irq_n;
+			ext_nmi_s <= ext_nmi_s(0) & ext_nmi_n;
+			-- snapshot of this cycle's access for the trace (all variants valid by tick 3)
+			if sysCycle = CYCLE_IDLE3 then
+				tr_snap <= std_logic_vector(ext_a_i) & std_logic_vector(ext_d_i) &
+				           ext_we_i & aux_scan & aux_usb & (not dma_n) & ext_cs_r & "000";
+			end if;
 			if sysCycle = CYCLE_IDLE0 then
-				ext_cs_r <= '0';
-				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and
+				ext_scan_s <= ext_scan_s(0) & (ext_scan or dbg_force);
+				scan_on_d <= ext_scan_s(1);
+				if scan_on_d = '1' and ext_scan_s(1) = '0' then
+					scan_restore <= '1';
+				end if;
+				-- trace the access of the cycle that just ended (reads with their result)
+				rec := '0';
+				if tr_snap(3) = '1' and (dbg_tr_filt = X"00" or tr_snap(31 downto 24) = std_logic_vector(dbg_tr_filt)) then
+					rec := '1';
+				end if;
+				if rec = '1' then
+					if tr_snap(7) = '1' then
+						tr_ram(to_integer(tr_idx)) <= tr_snap;
+					else
+						tr_ram(to_integer(tr_idx)) <= tr_snap(31 downto 16) & std_logic_vector(ext_q) & tr_snap(7 downto 0);
+					end if;
+					tr_idx <= tr_idx + 1;
+				end if;
+				-- results of last cycle's aux access
+				step := scan_step;
+				if scan_wait /= 0 then
+					scan_wait <= scan_wait - 1;
+				end if;
+				if aux_usb = '1' then
+					dbg_bus_q_r <= ext_q;
+					dbg_bus_ack_r <= dbg_bus_req;
+				end if;
+				if aux_scan = '1' and scan_cur <= 18 then
+					if scan_cur < 16 and (scan_cur mod 2) = 1 then
+						for r in 0 to 7 loop
+							scan_keys(r*8 + scan_cur/2) <= ext_q(r);
+						end loop;
+					elsif scan_cur = 17 then
+						scan_j2 <= std_logic_vector(ext_q(4 downto 0));
+					elsif scan_cur = 18 then
+						scan_j1 <= std_logic_vector(ext_q(4 downto 0));
+						scan_keys_out <= scan_keys or scan_keys_d;   -- two rounds in a row
+						scan_keys_d <= scan_keys;
+					end if;
+					if scan_cur = 18 then step := 0; else step := scan_cur + 1; end if;
+					scan_step <= step;
+				end if;
+				-- this cycle
+				cpu_go := '0';
+				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and cpu_pause = '0' and
 				   ext_sel = '1' and (cpuWe = '1' or baLoc = '1') then
+					cpu_go := '1';
+				end if;
+				ext_cs_r <= cpu_go;
+				aux_scan <= '0';
+				aux_usb <= '0';
+				if cpu_go = '1' then
+					ext_acc_cnt <= ext_acc_cnt + 1;
+				elsif ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' then
+					if dbg_bus_req /= dbg_bus_ack_r and aux_usb = '0' then
+						ext_cs_r <= '1';
+						aux_usb <= '1';
+						aux_a <= dbg_bus_a; aux_we <= dbg_bus_we; aux_d <= dbg_bus_d;
+					elsif ext_scan_s(1) = '1' and scan_wait = 0 then
+						-- after a column write, let the matrix lines settle 15 cycles (the
+						-- pull-ups are weak), as the original Chameleon scanner does
+						ext_cs_r <= '1';
+						aux_scan <= '1';
+						scan_cur <= step;
+						if step < 17 and (step mod 2) = 0 then
+							scan_wait <= to_unsigned(15, 13);
+						elsif step = 18 then
+							-- one round every ~8 ms (like the original): keys must be seen in two
+							-- rounds, which also filters contact bounce
+							scan_wait <= to_unsigned(8000, 13);
+						end if;
+						if step < 16 then
+							if (step mod 2) = 0 then
+								aux_a <= X"DC00"; aux_we <= '1';
+								aux_d <= not shift_left(to_unsigned(1, 8), step/2);
+							else
+								aux_a <= X"DC01"; aux_we <= '0';
+							end if;
+						elsif step = 16 then
+							aux_a <= X"DC00"; aux_we <= '1'; aux_d <= X"FF";
+						elsif step = 17 then
+							aux_a <= X"DC00"; aux_we <= '0';
+						else
+							aux_a <= X"DC01"; aux_we <= '0';
+						end if;
+					elsif scan_restore = '1' then
+						scan_restore <= '0';
+						ext_cs_r <= '1';
+						aux_scan <= '1';
+						scan_cur <= 19;
+						aux_a <= X"DC00"; aux_we <= '1'; aux_d <= unsigned(cia1_pao);
+					end if;
+				end if;
+			elsif sysCycle = CYCLE_IDLE2 and dma_n = '0' then
+				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and ext_sel = '1' then
 					ext_cs_r <= '1';
 					ext_acc_cnt <= ext_acc_cnt + 1;
 				end if;
 			end if;
-			ext_irq_s <= ext_irq_s(0) & ext_irq_n;
-			ext_nmi_s <= ext_nmi_s(0) & ext_nmi_n;
+			dbg_tr_q <= tr_ram(to_integer(dbg_tr_rda));
 		end if;
 	end process;
+	aux_cyc <= aux_scan or aux_usb;
+	ext_we_i <= aux_we when aux_cyc = '1' else busWe;
+	ext_a_i  <= aux_a  when aux_cyc = '1' else busAddr;
+	ext_d_i  <= aux_d  when aux_cyc = '1' else busDo;
 	ext_cs <= ext_cs_r;
-	ext_we <= busWe;
-	ext_a  <= busAddr;
-	ext_d  <= busDo;
+	ext_we <= ext_we_i;
+	ext_a  <= ext_a_i;
+	ext_d  <= ext_d_i;
+	scan_keys_o <= scan_keys_out;
+	scan_joy1_o <= scan_j1;
+	scan_joy2_o <= scan_j2;
+	dbg_bus_ack <= dbg_bus_ack_r;
+	dbg_bus_q <= dbg_bus_q_r;
+	dbg_tr_idx <= tr_idx;
 	dbgExt <= std_logic_vector(ext_acc_cnt) & std_logic_vector(ext_misalign) &
-	          ext_aligned & ext_run & ext_bus & ext_irq_s(1) & ext_nmi_s(1) & "000";
-
+	          ext_aligned & ext_run & ext_bus & ext_irq_s(1) & ext_nmi_s(1) & cpu_pause & "00";
 	-- read data: the real chip's byte for SID/CIA 1/CIA 2. $DD00 bits 7/6 (serial
 	-- DATA/CLK in) also see the FPGA 1541, via the shadow CIA 2's input latch.
 	sidDataBus <= ext_q when ext_bus = '1' and cs_sid = '1' else unsigned(sid_do);
-	cia1DoBus  <= ext_q when ext_bus = '1' else cia1Do;
+	cia1DoBus  <= cia1Do when ext_bus = '0' else
+	              X"FF" when ext_scan_s(1) = '1' and busAddr(3 downto 1) = "000" else ext_q;
 	cia2DoBus  <= cia2Do when ext_bus = '0' else
 	              (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
 	                 when busAddr(3 downto 0) = X"0" else ext_q;
@@ -642,7 +807,7 @@ begin
 				turbo_dis <= '0';
 			when CYCLE_CPUE =>
 				enableVic <= '1';
-				if turbo_stall = '0' then
+				if turbo_stall = '0' and cpu_pause = '0' then   -- paused while the menu is open
 					enableCpu <= '1';
 				end if;
 				turbo_en_sync <= turbo_en;

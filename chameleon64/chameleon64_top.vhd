@@ -223,6 +223,8 @@ architecture rtl of chameleon64_top is
 	signal guest_a : std_logic_vector(15 downto 0);
 	signal guest_d : std_logic_vector(7 downto 0);
 	signal bus_run : std_logic := '0';
+	signal bus_keys : std_logic_vector(63 downto 0);
+	signal bus_joy1, bus_joy2 : std_logic_vector(4 downto 0);
 	signal init_idx : integer range 0 to 15 := 0;
 	signal init_cs : std_logic := '0';
 	signal init_a : unsigned(15 downto 0) := (others => '0');
@@ -366,13 +368,13 @@ rtc_cs<='0';
 		button_reset_n => button_reset_n,
 
 		-- Joysticks
-		joystick1 => c64_joy1,
-		joystick2 => c64_joy2,
+		joystick1 => open,   -- C64 joysticks/keyboard now come from the core's scanner
+		joystick2 => open,
 		joystick3 => c64_joy3,
 		joystick4 => c64_joy4,
 
 		-- Keyboards
-		keys => c64_keys(63 downto 0),
+		keys => open,
 		restore_key_n => c64_restore_key_n,
 		c64_nmi_n => c64_nmi_n,
 
@@ -550,6 +552,10 @@ rtc_cs<='0';
 		BUS_Q => std_logic_vector(io_q),
 		BUS_IRQ_N => bus_irq_n,
 		BUS_NMI_N => c64_nmi_n,
+		BUS_SCAN => osd_vis_s(1),
+		BUS_KEYS => bus_keys,
+		BUS_JOY1 => bus_joy1,
+		BUS_JOY2 => bus_joy2,
 		DBG_REQ => usb_req,
 		DBG_WE => usb_we,
 		DBG_ADDR => std_logic_vector(usb_a),
@@ -565,8 +571,8 @@ rtc_cs<='0';
 --		IEC_DATA_O => iec_dat_out,
 --		IEC_CLK_O => iec_clk_out,
 		-- Audio output
-		AUDIO_L => sigma_l,
-		AUDIO_R => sigma_r,
+		AUDIO_L => open,   -- the real SID plays; the FPGA SID is muted
+		AUDIO_R => open,
 		UART_RX => '1',
 		UART_TX => open
 	);
@@ -603,6 +609,13 @@ rtc_cs<='0';
 			end if;
 		end if;
 	end process;
+
+	-- menu input: the core scans the real keyboard and joysticks while the menu is shown
+	c64_keys(63 downto 0) <= unsigned(bus_keys) when osd_vis_s(1) = '1' else (others => '1');
+	c64_joy1 <= "11" & unsigned(bus_joy1) when osd_vis_s(1) = '1' else (others => '1');
+	c64_joy2 <= "11" & unsigned(bus_joy2) when osd_vis_s(1) = '1' else (others => '1');
+	sigma_l <= '0';
+	sigma_r <= '0';
 
 	io_cs <= init_cs when bus_run = '0' else guest_cs;
 	io_we <= '1' when bus_run = '0' else guest_we;

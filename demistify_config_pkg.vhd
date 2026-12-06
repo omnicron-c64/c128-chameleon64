@@ -86,6 +86,10 @@ constant demistify_serialdebug : std_logic := '0';
 			BUS_Q      : IN STD_LOGIC_VECTOR(7 DOWNTO 0);
 			BUS_IRQ_N  : IN STD_LOGIC;
 			BUS_NMI_N  : IN STD_LOGIC;
+			BUS_SCAN   : IN STD_LOGIC;
+			BUS_KEYS   : OUT STD_LOGIC_VECTOR(63 DOWNTO 0);
+			BUS_JOY1   : OUT STD_LOGIC_VECTOR(4 DOWNTO 0);
+			BUS_JOY2   : OUT STD_LOGIC_VECTOR(4 DOWNTO 0);
 			UART_RX    : IN STD_LOGIC;
 			UART_TX    : OUT STD_LOGIC
 		);
