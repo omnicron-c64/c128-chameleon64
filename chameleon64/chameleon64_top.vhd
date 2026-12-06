@@ -435,7 +435,8 @@ rtc_cs<='0';
 		c64_keys => c64_keys(63 downto 0),
 		c64_joykey_ena => osd_vis_s(1), -- C64 keys drive the menu only while it is shown
 
-		c64_restore_in => c64_nmi_n and c64_restore_key_n,
+		-- not c64_nmi_n: the real /NMI also carries CIA 2 NMIs, which would freeze the cartridge
+		c64_restore_in => c64_restore_key_n,
 		c64_restore_out => c64_keys(64),
 
 		joy1_out => joy1,
