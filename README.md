@@ -2,8 +2,8 @@
 
 A C64 core for the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) that runs **plugged into a real C64's
 cartridge port** and replaces its video chip with the [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari)
-by Randy Rossi, including the Kawari extensions (64 KB video RAM, 80 columns, hires modes, palette,
-hardware math, block copy/fill, DMA and the blitter).
+by Randy Rossi, including the Kawari 1.20 extensions (64 KB video RAM, 80 columns, hires modes, palette,
+hardware math, block copy/fill, DMA, the blitter, enhanced multicolor and the 6502 co-processor).
 
 It is built on [c64-chameleon64](https://github.com/omnicron-c64/c64-chameleon64) (the MiST C64 core on the
 Chameleon with DeMiSTify); that core's description and build steps follow further down. For a standalone
@@ -24,7 +24,16 @@ Chameleon C64 core, use c64-chameleon64.
   next to the C64's own accesses: display fetches, the CPU ports, copy/fill/DMA and the blitter. The port
   side keeps a write queue (adjacent bytes are written as pairs), read-ahead copies for the CPU ports and
   the blitter, and borrows refresh slots while the refresh budget allows.
-- Built with `WITH_EXTENSIONS`, `WITH_RAM`, `HIRES_MODES` and `WITH_BLITTER`; the FPGA SID is muted.
+- **6502 co-processor** (Kawari 1.20, overlay registers `$20-$2B`): a second 6502 (Arlet Ottens'
+  `cpu6502`, as in vicii-kawari) runs from the video RAM. Since that RAM is in SDRAM, the co-processor
+  works through a 4 KB write-through cache with 8-byte lines (`rtl/kawari/coproc_sdram.v`). Misses fill a
+  line with several reads in flight on the video RAM port, and writes from the C64 side (CPU ports,
+  copy/fill/DMA, blitter) invalidate the lines they touch. Speed settings 0-3 measure about
+  15.8 / 10.5 / 6.3 / 3.5 MHz on a loop that stays in the cache.
+- **Enhanced multicolor** (Kawari 1.20): with `$D037 = $E0` and hires off, multicolor characters take
+  their colours from eight 4-entry palettes in overlay registers `$D0-$DF`.
+- Built with `WITH_EXTENSIONS`, `WITH_RAM`, `HIRES_MODES`, `WITH_BLITTER` and `WITH_CPU_COPROC` (registers
+  report version 1.20). There is no FPGA SID; the C64's SID plays.
 
 ## Status
 
@@ -36,7 +45,9 @@ Chameleon C64 core, use c64-chameleon64.
   `cia-int`/`irqnmi` (new CIAs) and `irqdma`.
 - Blitter speed on hardware (PAL, display on, measured with CIA 2 timers): 32 KB fill 3.4 ms,
   120x120 copy blit 3.3 ms, 100x59 transparent blit 2.3 ms.
-- Not included yet: the Kawari 1.20 6502 co-processor.
+- Co-processor software runs on hardware: the Kawari patched **Super Mario Bros.**
+  ([vicii-kawari-smb](https://github.com/randyrossi/vicii-kawari-smb), with its enhanced multicolor title
+  screen) at full speed with music, and the Kawari version of **Elite**.
 
 ### Tested hardware
 
@@ -80,7 +91,7 @@ This part describes the parent core, kept for its build steps and background. In
 - there is **no standalone or docking-station mode** - the core needs the C64;
 - the **CIAs are the C64's own** (the FPGA CIAs were removed), so the `mos6526.v` / dd0dtest work below
   does not apply here;
-- the **FPGA SID is muted** (the C64's SID plays), so the SID notes below don't apply either;
+- there is **no FPGA SID** (the C64's SID plays), so the SID notes below don't apply either;
 - **Turbo, UCI and the freezer cartridges** are inherited but have not been tested on the cartridge bus.
 
 The MiST C64 core (mist-devel/c64, itself derived from the MiSTer C64 core and Peter Wendrich's FPGA-64)
