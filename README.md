@@ -38,6 +38,18 @@ Chameleon C64 core, use c64-chameleon64.
   120x120 copy blit 3.3 ms, 100x59 transparent blit 2.3 ms.
 - Not included yet: the Kawari 1.20 6502 co-processor.
 
+### Tested hardware
+
+So far the core has only been tested on **one PAL C64G** (with 8521 CIAs). The clock lock and the bus
+timing (when the core drives and samples the cartridge port within each cycle) were measured and tuned on
+that machine. Expect timing problems on:
+
+- **NTSC** machines (different dot clock and line timing, not tested at all),
+- **older C64s and other board revisions**, including shortboards, whose bus timing and cartridge-port
+  signals can differ.
+
+Reports from other machines are welcome.
+
 ## Building
 
 Follow the c64-chameleon64 steps under *Building* below (DeMiSTify checkout and patches, submodules and
