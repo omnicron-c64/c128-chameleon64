@@ -1,4 +1,65 @@
-# c64-chameleon64
+# kawari-chameleon64
+
+A C64 core for the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) that runs **plugged into a real C64's
+cartridge port** and replaces its video chip with the [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari)
+by Randy Rossi, including the Kawari extensions (64 KB video RAM, 80 columns, hires modes, palette,
+hardware math, block copy/fill, DMA and the blitter).
+
+It is built on [c64-chameleon64](https://github.com/omnicron-c64/c64-chameleon64) (the MiST C64 core on the
+Chameleon with DeMiSTify); that core's features and build steps are described further down.
+
+## How it works
+
+- **The real C64 is required.** The core uses the C64's own **SID** and **CIA 1/2** over the cartridge bus,
+  and its keyboard and joysticks. The **REU** and the **1541** stay in the FPGA.
+- The FPGA C64 runs **one cycle per real phi2**: a PLL on the C64 dot clock (x4) locks the core to the
+  machine, 32 ticks per cycle. SID and CIA accesses go out on the real bus in the same cycle; the real
+  VIC-II is blanked so BA stays high, and the picture comes from the Chameleon's VGA output.
+- **VIC-II Kawari** (`rtl/kawari`, from the vicii-kawari project) replaces the VIC-II. The CPU's RDY is the
+  Kawari BA, sampled once per cycle; real /IRQ and /NMI from the cartridge port are combined with the
+  Kawari IRQ.
+- **64 KB Kawari video RAM in SDRAM** (bank 3), served by a per-slot "B access" in `rtl/mist/sdram.v`
+  next to the C64's own accesses: display fetches, the CPU ports, copy/fill/DMA and the blitter. The port
+  side keeps a write queue (adjacent bytes are written as pairs), read-ahead copies for the CPU ports and
+  the blitter, and borrows refresh slots while the refresh budget allows.
+- Built with `WITH_EXTENSIONS`, `WITH_RAM`, `HIRES_MODES` and `WITH_BLITTER`; the FPGA SID is muted.
+
+## Status
+
+- The **Kawari Inside** demo runs from start to finish: 80 columns, 320x200x16, 640x200x16/x4, custom
+  palette, the DMA falcon animation, the hardware-math Mandelbrot and the blitter segment (no flicker,
+  then the credits).
+- Plain C64 software runs as on a VIC-II: Edge of Disgrace (including the disk swap), Super Snapshot V5
+  with its fast loader, and the VICE test programs `bascan`, `spritesteal`, `phi1timing`,
+  `cia-int`/`irqnmi` (new CIAs) and `irqdma`.
+- Blitter speed on hardware (PAL, display on, measured with CIA 2 timers): 32 KB fill 3.4 ms,
+  120x120 copy blit 3.3 ms, 100x59 transparent blit 2.3 ms.
+- Not included yet: the Kawari 1.20 6502 co-processor.
+
+## Building
+
+Follow the c64-chameleon64 steps under *Building* below (DeMiSTify checkout and patches, submodules and
+the `mist-modules` patch), then compile the Chameleon project with Quartus II 13.1:
+
+```
+cd chameleon64
+quartus_sh --flow compile c64_chameleon64
+```
+
+(`chameleon64/build.sh` does the same on the author's build machine.) Flash
+`chameleon64/output_files/c64_chameleon64.rbf` with `chacocmd --flashrbf <slot>` after `chacocmd --start 0`,
+with the SD card removed.
+
+## USB tools
+
+`tools/c64cart_basload.ps1` writes tokenised BASIC into the running core over USB and types into the
+keyboard buffer; `tools/c64cart_bus.ps1` reads and writes the real C64 bus through the core's debug window.
+Both call `chacocmd.exe`: set `CHACOCMD` to its full path or put it on the PATH. Don't poll USB while a
+timing-sensitive program runs - the debug reads disturb its bus accesses.
+
+---
+
+# Base core: c64-chameleon64
 
 The MiST C64 core (mist-devel/c64, itself derived from the MiSTer C64 core and Peter Wendrich's FPGA-64)
 ported to the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) with [DeMiSTify](https://github.com/robinsonb5/DeMiSTify),
