@@ -44,6 +44,7 @@ entity fpga64_sid_iec is
 		kbd_clk     : in  std_logic;
 		kbd_dat     : in  std_logic;
 		reset_key   : out std_logic;
+		kaw_full_rst : in std_logic := '0';  -- full reset: Kawari extensions off, default palette
 		tap_playstop_key : out std_logic;
 
 		-- external memory
@@ -264,6 +265,8 @@ architecture rtl of fpga64_sid_iec is
 	signal tr_idx      : unsigned(7 downto 0) := (others => '0');
 	signal scan_cur    : integer range 0 to 19 := 0;
 	signal scan_step   : integer range 0 to 18 := 0;
+	signal scan_ddr    : integer range 0 to 2 := 0;   -- DDR writes done this round
+	signal rst_seq     : integer range 0 to 2 := 0;   -- restore writes after the menu
 	signal aux_a       : unsigned(15 downto 0) := X"DC00";
 	signal aux_we      : std_logic := '0';
 	signal aux_d       : unsigned(7 downto 0) := X"FF";
@@ -485,6 +488,7 @@ architecture rtl of fpga64_sid_iec is
 			irq_n   : out std_logic;
 			lp_n    : in  std_logic;
 			cpu_rst : in  std_logic;
+			full_rst : in  std_logic;
 			color   : out std_logic_vector(3 downto 0);
 			rgb     : out std_logic_vector(17 downto 0);
 			kpal    : out std_logic;
@@ -695,6 +699,20 @@ begin
 						ext_cs_r <= '1';
 						aux_usb <= '1';
 						aux_a <= dbg_bus_a; aux_we <= dbg_bus_we; aux_d <= dbg_bus_d;
+					elsif ext_scan_s(1) = '1' and scan_wait = 0 and step = 0 and scan_ddr < 2 then
+						-- each round starts by setting CIA 1's data directions ($DC03 = $00,
+						-- $DC02 = $FF): a real C64 reset (OSD Reset while the menu is open)
+						-- leaves them all inputs, and the paused KERNAL cannot set them again
+						ext_cs_r <= '1';
+						aux_scan <= '1';
+						scan_cur <= 19;
+						aux_we <= '1';
+						if scan_ddr = 0 then
+							aux_a <= X"DC03"; aux_d <= X"00";
+						else
+							aux_a <= X"DC02"; aux_d <= X"FF";
+						end if;
+						scan_ddr <= scan_ddr + 1;
 					elsif ext_scan_s(1) = '1' and scan_wait = 0 then
 						-- after a column write, let the matrix lines settle 15 cycles (the
 						-- pull-ups are weak), as the original Chameleon scanner does
@@ -707,6 +725,7 @@ begin
 							-- one round every ~8 ms (like the original): keys must be seen in two
 							-- rounds, which also filters contact bounce
 							scan_wait <= to_unsigned(8000, 13);
+							scan_ddr <= 0;
 						end if;
 						if step < 16 then
 							if (step mod 2) = 0 then
@@ -727,7 +746,21 @@ begin
 						ext_cs_r <= '1';
 						aux_scan <= '1';
 						scan_cur <= 19;
-						aux_a <= X"DC00"; aux_we <= '1'; aux_d <= unsigned(cia1_pao);
+						-- menu closed: give CIA 1 back the program's port A and data
+						-- directions ($DC00, $DC03, $DC02 from the shadow registers)
+						aux_we <= '1';
+						if rst_seq = 0 then
+							aux_a <= X"DC00"; aux_d <= unsigned(cia1_pra);
+							rst_seq <= 1;
+							scan_restore <= '1';
+						elsif rst_seq = 1 then
+							aux_a <= X"DC03"; aux_d <= unsigned(cia1_ddrb);
+							rst_seq <= 2;
+							scan_restore <= '1';
+						else
+							aux_a <= X"DC02"; aux_d <= unsigned(cia1_ddra);
+							rst_seq <= 0;
+						end if;
 					end if;
 				end if;
 			elsif sysCycle = CYCLE_IEC0 then
@@ -1063,6 +1096,7 @@ begin
 			irq_n => irq_vic,
 			lp_n => cia1_pbi(4),
 			cpu_rst => reset,
+			full_rst => kaw_full_rst,
 			color => kaw_color,
 			rgb => kaw_rgb,
 			kpal => kaw_kpal,

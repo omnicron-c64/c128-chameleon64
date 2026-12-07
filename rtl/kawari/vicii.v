@@ -53,6 +53,9 @@ module vicii
            input standard_sw,
            output rst,
            input rst_req,
+`ifdef CHAMELEON_NATIVE
+           input full_rst,   // Chameleon: OSD Full Reset / long button press
+`endif
            input clk_dot4x,
 `ifdef HAVE_SYNC_MODULE
            input clk_dvi,
@@ -993,6 +996,9 @@ wire [7:0] timing_v_bporch;
 registers vic_registers(
               .rst(rst),
               .rst_req(rst_req),
+`ifdef CHAMELEON_NATIVE
+              .full_rst(full_rst),
+`endif
 `ifdef HIRES_RESET
               .cpu_reset_i(cpu_reset_i),
 `endif

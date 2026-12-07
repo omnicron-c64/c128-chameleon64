@@ -154,6 +154,10 @@ architecture rtl of chameleon64_top is
 	signal ena_1mhz : std_logic;
 	signal button_reset_n : std_logic;
 	signal real_reset : std_logic;
+	signal guest_rst_out : std_logic;
+	signal guest_rst_s : std_logic_vector(1 downto 0) := "00";
+	signal full_reset_n : std_logic := '1';
+	signal long_cnt : unsigned(27 downto 0) := (others => '0');
 
 	signal no_clock : std_logic;
 	signal docking_station : std_logic;
@@ -551,6 +555,8 @@ rtc_cs<='0';
 		C64_RESTORE_N => c64_keys(64),
 		C64_FREEZE_N => freeze_button_n, -- middle button
 		C64_RESET_N => button_reset_n,    -- right button: C64 reset, disk stays mounted
+		C64_FULL_RESET_N => full_reset_n, -- right button held ~2 s: full reset (Kawari too)
+		C64_RESET_OUT => guest_rst_out,   -- every C64 reset: real C64 /RESET too
 		DOTCLK => dotclock_n,
 		BUS_PHI_TOG => bus_phi_tog,
 		BUS_RUN => bus_run,
@@ -626,7 +632,25 @@ rtc_cs<='0';
 	sigma_l <= '0';
 	sigma_r <= '0';
 
-	real_reset <= not button_reset_n;
+	-- real C64 /RESET: while the right button is held, and for every C64 reset of the
+	-- core (OSD Reset / Full Reset, cartridge load, ...), which lasts at least ~2 ms
+	-- and ends before the core's CPU starts
+	process(clk_100)
+	begin
+		if rising_edge(clk_100) then
+			guest_rst_s <= guest_rst_s(0) & guest_rst_out;
+			-- long press: right button held for 2 s (200M clk_100 ticks)
+			if button_reset_n = '1' then
+				long_cnt <= (others => '0');
+				full_reset_n <= '1';
+			elsif long_cnt = to_unsigned(200000000, 28) then
+				full_reset_n <= '0';
+			else
+				long_cnt <= long_cnt + 1;
+			end if;
+		end if;
+	end process;
+	real_reset <= (not button_reset_n) or guest_rst_s(1);
 
 	io_cs <= init_cs when bus_run = '0' else guest_cs;
 	io_we <= '1' when bus_run = '0' else guest_we;

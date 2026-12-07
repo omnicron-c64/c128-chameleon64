@@ -51,6 +51,8 @@ port
 	C64_RESTORE_N : in  std_logic := '1';
 	C64_FREEZE_N  : in  std_logic := '1'; -- external freeze button (cartridges)
 	C64_RESET_N   : in  std_logic := '1'; -- external reset button (C64 only)
+	C64_FULL_RESET_N : in std_logic := '1'; -- long press: full reset (Kawari too)
+	C64_RESET_OUT : out std_logic;          -- '1' while the real C64 chips should be in reset
 	DBG_REQ       : in  std_logic := '0';  -- USB debug bridge (toggle)
 	DBG_WE        : in  std_logic := '0';
 	DBG_ADDR      : in  std_logic_vector(31 downto 0) := (others => '0');
@@ -239,6 +241,7 @@ constant CONF_STR : string :=
 	"P3Oi,Ultimate UCI,Off,On;"&
 	SEP&
 	"T1,Reset;"&
+	"Tj,Full Reset (VIC-II too);"&
 	"T5,Reset & Detach Cartridge;"&
 	"V,v"&BUILD_DATE;
 
@@ -760,6 +763,11 @@ end component progressbar;
 	signal progress_ce_pix: std_logic_vector(1 downto 0);
 
 	signal reset_counter    : integer;
+	-- the real C64's chips (SID, CIAs) are held in reset for at least this many
+	-- clk_c64 ticks (~2 ms) per reset, and the core's CPU starts only after that
+	signal real_rst_cnt     : integer range 0 to 65535 := 0;
+	signal st_full_reset    : std_logic;
+	signal kaw_full         : std_logic := '0';
 	signal reset_n          : std_logic;
 	signal led_disks        : std_logic;
 	signal freeze_key  :   std_logic;
@@ -921,7 +929,11 @@ begin
 	st_cia_mode         <= status(4);
 	st_swap_joystick    <= status(3);
 	st_ntsc             <= status(2);
-	st_normal_reset     <= status(1) or buttons(1) or not C64_RESET_N;
+	st_full_reset       <= status(45) or not C64_FULL_RESET_N;
+	-- the real C64's /RESET follows every C64 reset (button, OSD, cartridge load);
+	-- reset_n stays low until the real chips have had real_rst_cnt ticks of reset
+	C64_RESET_OUT       <= not reset_n;
+	st_normal_reset     <= status(1) or buttons(1) or not C64_RESET_N or st_full_reset;
 	st_reset            <= status(0);
 
 	data_io_d: data_io
@@ -1366,25 +1378,35 @@ begin
 			reset_n <= '0';
 			reset_counter <= 1000000;
 		elsif rising_edge(clk_c64) then
+			if real_rst_cnt /= 0 then
+				real_rst_cnt <= real_rst_cnt - 1;
+			end if;
+			if st_full_reset = '1' then
+				kaw_full <= '1';
+			end if;
 			-- Reset by IO controller reboot
 			if st_reset = '1' then
 				reset_counter <= 10000;
 				reset_n <= '0';
+				real_rst_cnt <= 65535;
 			-- reset from cartridge, button, OSD
 			elsif st_detach_cartdrige='1' or reset_crt='1' or st_normal_reset = '1' or
-			(ioctl_download='1' and (ioctl_index = FILE_BOOT or ioctl_index = FILE_ROM or ioctl_index = FILE_CRT)) then 
+			(ioctl_download='1' and (ioctl_index = FILE_BOOT or ioctl_index = FILE_ROM or ioctl_index = FILE_CRT)) then
 				-- hard reset
 				reset_counter <= 255;
 				reset_n <= '0';
+				real_rst_cnt <= 65535;
 			elsif reset_key = '1' then
 				-- soft reset
 				reset_counter <= 10;
 				reset_n <= '0';
+				real_rst_cnt <= 65535;
 			elsif erasing ='1' then
 				force_erase <= '0';
-			elsif reset_counter = 0 then
+			elsif reset_counter = 0 and real_rst_cnt = 0 then
 				reset_n <= '1';
-			elsif ioctl_download = '0' then
+				kaw_full <= '0';
+			elsif ioctl_download = '0' and reset_counter /= 0 then
 				reset_counter <= reset_counter - 1;
 				if reset_counter = 100 then
 						force_erase <='1';
@@ -1663,7 +1685,8 @@ begin
 		cass_sense => cass_sense,
 
 		tap_playstop_key => tap_playstop_key,
-		reset_key => reset_key
+		reset_key => reset_key,
+		kaw_full_rst => kaw_full
 	);
 
 	mouse1_en <= '1' when st_mouse_port = "01" else '0';

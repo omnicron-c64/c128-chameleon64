@@ -26,6 +26,9 @@ module registers
        (
            output reg rst = 1'b1,
            input rst_req,
+`ifdef CHAMELEON_NATIVE
+           input full_rst,   // Chameleon: OSD Full Reset / long button press
+`endif
 `ifdef HIRES_RESET
            input cpu_reset_i,
 `endif
@@ -355,6 +358,34 @@ assign PIXELS_PER_BYTE = hires_mode == 3'b011 ? 3'd4 : 3'd2;
 `ifdef CONFIGURABLE_RGB
 // For CPU register read/write to color regs
 reg [3:0] color_regs_addr_a; // 16 regs
+`ifdef CHAMELEON_NATIVE
+// Chameleon full reset: reload the default palette (same values as colors.bin)
+reg       pal_reload = 1'b0;
+reg       pal_reload_d = 1'b0;
+reg [3:0] pal_reload_idx = 4'd0;
+function [23:0] pal_default(input [3:0] i);
+    case (i)
+        4'd0:  pal_default = 24'b000000000000000000000000;
+        4'd1:  pal_default = 24'b111111111111111111000000;
+        4'd2:  pal_default = 24'b101011001010001010000000;
+        4'd3:  pal_default = 24'b011000110110110011000000;
+        4'd4:  pal_default = 24'b101100001111101101000000;
+        4'd5:  pal_default = 24'b010010110001010010000000;
+        4'd6:  pal_default = 24'b001101001110110001000000;
+        4'd7:  pal_default = 24'b111001111011010011000000;
+        4'd8:  pal_default = 24'b101101010110000111000000;
+        4'd9:  pal_default = 24'b011010001110000010000000;
+        4'd10: pal_default = 24'b111010011101011011000000;
+        4'd11: pal_default = 24'b010011010011010011000000;
+        4'd12: pal_default = 24'b100001100001100001000000;
+        4'd13: pal_default = 24'b101001111110100111000000;
+        4'd14: pal_default = 24'b011100011111111001000000;
+        default: pal_default = 24'b101101101101101101000000;
+    endcase
+endfunction
+always @(posedge clk_dot4x)
+    pal_reload_d <= pal_reload;
+`endif
 reg color_regs_wr_a;
 reg color_regs_pre_wr_a;
 reg color_regs_pre_wr2_a;
@@ -433,7 +464,8 @@ COLOR_REGS color_regs(clk_dot4x,
 `ifdef CHAMELEON_NATIVE
 `ifdef CONFIGURABLE_RGB
 assign nat_rgb = color_regs_data_out_b[23:6];
-assign nat_pal_wr = color_regs_wr_a;
+// the full-reset palette reload is not a program setting the palette
+assign nat_pal_wr = color_regs_wr_a & ~pal_reload & ~pal_reload_d;
 `else
 assign nat_rgb = 18'b0;
 assign nat_pal_wr = 1'b0;
@@ -2015,6 +2047,47 @@ $display("blit next src line");
 `endif // WITH_RAM
 
 `endif // WITH_EXTENSIONS
+
+`ifdef CHAMELEON_NATIVE
+`ifdef WITH_EXTENSIONS
+        // Chameleon full reset (OSD "Full Reset" / long right-button press): back to
+        // the power-on state, which on a real Kawari only a power cycle gives.
+        if (full_rst) begin
+            extra_regs_activated <= 1'b0;
+            extra_regs_activation_ctr <= 2'd0;
+            flag_regs_overlay <= 1'b0;
+            flag_port_1_func <= 2'b0;
+            flag_port_2_func <= 2'b0;
+`ifdef HIRES_MODES
+            hires_mode <= 3'b000;
+            hires_enabled <= 1'b0;
+            hires_allow_bad <= 1'b0;
+            hires_char_pixel_base <= 3'b0;
+            hires_matrix_base <= 4'b0000;
+            hires_color_base <= 4'b0000;
+            hires_cursor_hi <= 8'b0;
+            hires_cursor_lo <= 8'b0;
+`endif
+`ifdef CONFIGURABLE_RGB
+            color_regs_pre_wr_a <= 1'b0;
+            color_regs_pre_wr2_a <= 1'b0;
+            pal_reload <= 1'b1;
+            pal_reload_idx <= 4'd0;
+`endif
+        end
+`ifdef CONFIGURABLE_RGB
+        // then write the 16 default colours (colors.bin) back, one per tick
+        else if (pal_reload) begin
+            color_regs_addr_a <= pal_reload_idx;
+            color_regs_data_in_a <= pal_default(pal_reload_idx);
+            color_regs_wr_a <= 1'b1;
+            pal_reload_idx <= pal_reload_idx + 4'd1;
+            if (pal_reload_idx == 4'd15)
+                pal_reload <= 1'b0;
+        end
+`endif
+`endif // WITH_EXTENSIONS
+`endif // CHAMELEON_NATIVE
     end // rst or not
 end
 

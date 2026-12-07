@@ -37,6 +37,7 @@ module kawari_c64(
     input             lp_n,
 
     input             cpu_rst,     // C64 reset: leaves the hires modes (the palette is kept)
+    input             full_rst,    // full reset: also extensions off and default palette
     output      [3:0] color,
     output     [17:0] rgb,         // Kawari palette RGB (6:6:6) of color, 1 clock later
     output reg        kpal = 1'b0, // 1 = a program has set the Kawari palette: use rgb
@@ -131,13 +132,16 @@ assign irq_n = ~irq;
 
 wire pal_wr;
 // A real VIC-II has no reset pin, so an edited Kawari palette survives a C64 reset;
-// only a core restart brings back the menu palette.
+// only a full reset (or a core restart) brings back the menu palette.
 always @(posedge clk) begin
-    if (pal_wr)
+    if (full_rst)
+        kpal <= 1'b0;
+    else if (pal_wr)
         kpal <= 1'b1;
 end
 
 vicii vic_inst (
+    .full_rst(full_rst),
 `ifdef HIRES_RESET
     .cpu_reset_i(~cpu_rst),
 `endif

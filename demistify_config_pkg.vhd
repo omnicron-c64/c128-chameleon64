@@ -70,6 +70,8 @@ constant demistify_serialdebug : std_logic := '0';
 			C64_RESTORE_N : IN STD_LOGIC;
 			C64_FREEZE_N  : IN STD_LOGIC;
 			C64_RESET_N   : IN STD_LOGIC;
+			C64_FULL_RESET_N : IN STD_LOGIC;
+			C64_RESET_OUT : OUT STD_LOGIC;
 			DBG_REQ    : IN STD_LOGIC;
 			DBG_WE     : IN STD_LOGIC;
 			DBG_ADDR   : IN STD_LOGIC_VECTOR(31 DOWNTO 0);

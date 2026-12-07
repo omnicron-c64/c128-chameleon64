@@ -39,8 +39,9 @@
 `define WITH_MATH 1
 // identity reported in the extension registers: "CHAM". The Kawari utilities take a
 // 4-character name with no suffix as a known board (the original "MAIN" layout).
+// Version 1.19: the upstream release these sources come from (no 1.20 co-processor).
 `define VERSION_MAJOR 8'd1
-`define VERSION_MINOR 8'd2
+`define VERSION_MINOR 8'd19
 `define VARIANT_NAME1 8'h43
 `define VARIANT_NAME2 8'h48
 `define VARIANT_NAME3 8'h41
