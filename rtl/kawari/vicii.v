@@ -56,6 +56,22 @@ module vicii
 `ifdef CHAMELEON_NATIVE
            input full_rst,   // Chameleon: OSD Full Reset / long button press
 `endif
+`ifdef VRAM_SDRAM
+           // Chameleon: video RAM in SDRAM (second access of each slot)
+           input [4:0] vram_tick,         // fpga64 cycle tick (0-31)
+           output vram_disp_req,          // current slot: display read
+           output vram_claim_next,        // on tick 3 of a slot: next slot is a display read
+           output [15:0] vram_disp_addr,
+           output vram_ref_inhibit,       // no SDRAM refresh in this phi
+           input [7:0] vram_q,            // read data (from tick 5 of the slot)
+           input vram_ok,
+           output vram_pa_req,            // CPU side request (held until ack)
+           output vram_pa_we,
+           output [15:0] vram_pa_addr,
+           output [7:0] vram_pa_din,
+           input vram_pa_ack,
+           input [7:0] vram_pa_q,
+`endif
            input clk_dot4x,
 `ifdef HAVE_SYNC_MODULE
            input clk_dvi,
@@ -316,6 +332,10 @@ wire [2:0] rc; // row counter
 `ifdef HIRES_MODES
 wire [ram_width-1:0] video_ram_addr_b;
 wire [7:0] video_ram_data_out_b;
+`ifdef VRAM_SDRAM
+wire hires_vc_idle;
+wire hires_fvc_run;
+`endif
 wire [10:0] hires_vc; // hires video counter
 wire [14:0] hires_fvc; // hires video counter (for 16k or 32k bitmap modes)
 wire [2:0] hires_rc; // hires row counter
@@ -662,6 +682,10 @@ hires_matrix vic_hires_matrix(
                  .hires_badline(hires_badline),
                  .hires_vc(hires_vc),
                  .hires_fvc(hires_fvc),
+`ifdef VRAM_SDRAM
+                 .vc_idle(hires_vc_idle),
+                 .fvc_run(hires_fvc_run),
+`endif
                  .hires_rc(hires_rc)
              );
 `endif
@@ -931,7 +955,34 @@ assign nat_hires = 1'b0;
 `endif
 `endif
 
-`ifdef HIRES_MODES
+`ifdef VRAM_SDRAM
+hires_fetch_sdram vic_hires_fetch(
+                     .clk_dot4x(clk_dot4x),
+                     .clk_phi(clk_phi),
+                     .phi_phase_start(phi_phase_start),
+                     .cycle_num(cycle_num),
+                     .tick(vram_tick),
+                     .hires_enabled(hires_enabled),
+                     .char_pixel_base(hires_char_pixel_base),
+                     .matrix_base(hires_matrix_base),
+                     .color_base(hires_color_base),
+                     .rc(hires_rc),
+                     .vc(hires_vc),
+                     .fvc(hires_fvc),
+                     .vc_idle(hires_vc_idle),
+                     .fvc_run(hires_fvc_run),
+                     .char_case(cb[0]),
+                     .hires_mode(hires_mode),
+                     .disp_req(vram_disp_req),
+                     .claim_next(vram_claim_next),
+                     .disp_addr(vram_disp_addr),
+                     .vram_q(vram_q),
+                     .vram_ok(vram_ok),
+                     .ref_inhibit(vram_ref_inhibit),
+                     .hires_pixel_data(hires_pixel_data),
+                     .hires_color_data(hires_color_data)
+                 );
+`elsif HIRES_MODES
 hires_addressgen vic_hires_addressgen(
                      .clk_dot4x(clk_dot4x),
                      .clk_phi(clk_phi),
@@ -1148,6 +1199,14 @@ registers vic_registers(
               .timing_v_fporch(timing_v_fporch),
               .timing_v_sync(timing_v_sync),
               .timing_v_bporch(timing_v_bporch),
+`endif
+`ifdef VRAM_SDRAM
+              .vram_pa_req(vram_pa_req),
+              .vram_pa_we(vram_pa_we),
+              .vram_pa_addr(vram_pa_addr),
+              .vram_pa_din(vram_pa_din),
+              .vram_pa_ack(vram_pa_ack),
+              .vram_pa_q(vram_pa_q),
 `endif
 `ifdef HIRES_MODES
               .video_ram_addr_b(video_ram_addr_b),

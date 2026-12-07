@@ -45,6 +45,15 @@ entity fpga64_sid_iec is
 		kbd_dat     : in  std_logic;
 		reset_key   : out std_logic;
 		kaw_full_rst : in std_logic := '0';  -- full reset: Kawari extensions off, default palette
+		-- Kawari video RAM in SDRAM (second access of each SDRAM slot, see sdram.v)
+		vram_req    : out std_logic;
+		vram_we     : out std_logic;
+		vram_addr   : out std_logic_vector(15 downto 0);
+		vram_din    : out std_logic_vector(7 downto 0);
+		vram_q      : in  std_logic_vector(7 downto 0) := (others => '0');
+		vram_ok     : in  std_logic := '0';
+		vram_ref_inh : out std_logic;  -- no SDRAM refresh in this phi
+		vram_slot0  : out std_logic;   -- first tick of every 4-tick SDRAM slot
 		tap_playstop_key : out std_logic;
 
 		-- external memory
@@ -483,6 +492,7 @@ architecture rtl of fpga64_sid_iec is
 			q       : out std_logic_vector(7 downto 0);
 			mdata   : in  std_logic_vector(11 downto 0);
 			vaddr   : out std_logic_vector(13 downto 0);
+			vwe     : out std_logic;
 			aec     : out std_logic;
 			ba      : out std_logic;
 			irq_n   : out std_logic;
@@ -499,6 +509,13 @@ architecture rtl of fpga64_sid_iec is
 			vblank  : out std_logic;
 			locked  : out std_logic;
 			relocks : out std_logic_vector(6 downto 0);
+			vram_req : out std_logic;
+			vram_we  : out std_logic;
+			vram_addr : out std_logic_vector(15 downto 0);
+			vram_din : out std_logic_vector(7 downto 0);
+			vram_q   : in  std_logic_vector(7 downto 0);
+			vram_ok  : in  std_logic;
+			vram_ref_inhibit : out std_logic;
 			dbg     : out std_logic_vector(31 downto 0)
 		);
 	end component;
@@ -507,6 +524,8 @@ architecture rtl of fpga64_sid_iec is
 	signal kaw_mdata   : std_logic_vector(11 downto 0);
 	signal kaw_q       : std_logic_vector(7 downto 0);
 	signal kaw_vaddr   : std_logic_vector(13 downto 0);
+	signal kaw_vwe     : std_logic;
+	signal vicWr       : std_logic;
 	signal kaw_aec     : std_logic;
 	signal kaw_color   : std_logic_vector(3 downto 0);
 	signal kaw_rgb     : std_logic_vector(17 downto 0);
@@ -1077,6 +1096,7 @@ begin
 	-- fetches in the VIC0-2 / CPUC-E slots, register accesses held into tick 0.
 	kaw_tick <= std_logic_vector(to_unsigned(sysCycleDef'pos(sysCycle), 5));
 	kaw_en <= ext_bus and ext_run and ext_aligned;
+	vram_slot0 <= '1' when (sysCycleDef'pos(sysCycle) mod 4) = 0 else '0';
 	kaw_mdata <= std_logic_vector(colorDataAec) & std_logic_vector(vicDiAec);
 	vic: kawari_c64
 		port map (
@@ -1091,6 +1111,7 @@ begin
 			q => kaw_q,
 			mdata => kaw_mdata,
 			vaddr => kaw_vaddr,
+			vwe => kaw_vwe,
 			aec => kaw_aec,
 			ba => baVic,
 			irq_n => irq_vic,
@@ -1107,6 +1128,13 @@ begin
 			vblank => vicVBlank,
 			locked => kaw_locked,
 			relocks => kaw_relocks,
+			vram_req => vram_req,
+			vram_we => vram_we,
+			vram_addr => vram_addr,
+			vram_din => vram_din,
+			vram_q => vram_q,
+			vram_ok => vram_ok,
+			vram_ref_inhibit => vram_ref_inh,
 			dbg => kaw_dbg
 		);
 	vicData <= unsigned(kaw_q);
@@ -1382,13 +1410,18 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	iec_data_o <= not cia2_pao(5);
 	iec_clk_o <= not cia2_pao(4);
 	iec_atn_o <= not cia2_pao(3);
-	ramDataOut <= "00" & unsigned(cia2_pao)(5 downto 3) & "000" when sysCycle >= CYCLE_IEC0 and sysCycle <= CYCLE_IEC3 else busDo;
+	-- Kawari DMA VMEM->DRAM: the VIC writes its data bus to RAM in its own cycle
+	-- (always RAM, also where the VIC would read the char ROM)
+	vicWr <= '1' when kaw_vwe = '1' and cpuHasBus = '0' and
+	                  (sysCycle = CYCLE_VIC0 or sysCycle = CYCLE_VIC1 or sysCycle = CYCLE_VIC2) else '0';
+	ramDataOut <= "00" & unsigned(cia2_pao)(5 downto 3) & "000" when sysCycle >= CYCLE_IEC0 and sysCycle <= CYCLE_IEC3 else
+	              vicData when vicWr = '1' else busDo;
 	ramAddr <= systemAddr;
-	ramWe <= '0' when sysCycle = CYCLE_IEC2 or sysCycle = CYCLE_IEC3 else not systemWe;
-	ramCE <= '0' when (sysCycle = CYCLE_VIC0 or sysCycle = CYCLE_VIC1 or sysCycle = CYCLE_VIC2 or
+	ramWe <= '0' when sysCycle = CYCLE_IEC2 or sysCycle = CYCLE_IEC3 or vicWr = '1' else not systemWe;
+	ramCE <= '0' when ((sysCycle = CYCLE_VIC0 or sysCycle = CYCLE_VIC1 or sysCycle = CYCLE_VIC2 or
 	                  sysCycle = CYCLE_CPUC or sysCycle = CYCLE_CPUD or sysCycle = CYCLE_CPUE or
 	                  turbo_slot = '1') and
-	                  cs_ram = '1' else '1';
+	                  cs_ram = '1') or vicWr = '1' else '1';
 
 	romAddr <= "00" & busAddr(14) & busAddr(12 downto 0);
 	romCE <= '0' when (sysCycle = CYCLE_VIC0 or sysCycle = CYCLE_VIC1 or sysCycle = CYCLE_VIC2 or

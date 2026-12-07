@@ -176,6 +176,15 @@ module registers
            output reg [7:0] timing_v_sync,
            output reg [7:0] timing_v_bporch,
 `endif
+`ifdef VRAM_SDRAM
+           // Chameleon: CPU side of the video RAM in SDRAM
+           output reg vram_pa_req,
+           output reg vram_pa_we,
+           output reg [15:0] vram_pa_addr,
+           output reg [7:0] vram_pa_din,
+           input vram_pa_ack,
+           input [7:0] vram_pa_q,
+`endif
 `ifdef HIRES_MODES
            input [ram_width-1:0] video_ram_addr_b,
            output [7:0] video_ram_data_out_b,
@@ -306,6 +315,9 @@ reg video_ram_copy_dir;
 // 1= read data, set write addr, write on
 reg [1:0] video_ram_copy_state;
 reg video_ram_copy_done = 1'b1;
+`ifdef VRAM_SDRAM
+reg dma_skip = 1'b0;   // VMEM->DRAM: byte not read yet, cycle skipped
+`endif
 
 reg [15:0] video_ram_fill_dst;
 reg [15:0] video_ram_fill_num;
@@ -425,6 +437,89 @@ assign video_ram_addr_b = {8'b0, `VIDEO_RAM_LO_PAD};
 // We defer read inc/dec until the following cycle in case it is immediately
 // followed by a write. This ensures increment happens after the CPU
 // instruction is complete.
+`ifdef VRAM_SDRAM
+// Chameleon: the video RAM is in SDRAM, reached through vram_pa_* (one access
+// at a time, acknowledged after up to a few microseconds). Port A of the
+// block RAM is modelled here:
+// - writes (video_ram_wr_a) go into a queue and are written through to the
+//   copies below, so a following read sees the new value at once;
+// - video_ram_data_out_a holds the data of video_ram_addr_a once it has been
+//   read (vram_eng_ok); copy and DMA wait for that;
+// - the CPU's port reads come from a read-ahead copy per port, refreshed
+//   whenever the port's address changes.
+assign video_ram_data_out_b = 8'd0;
+reg [7:0]  ec_data = 8'd0;          // data of ec_addr (engines)
+reg [15:0] ec_addr = 16'd0;
+reg        ec_valid = 1'b0;
+reg [7:0]  p1_data = 8'd0, p2_data = 8'd0;   // read-ahead for port 1 / 2
+reg [15:0] p1_addr = 16'd0, p2_addr = 16'd0;
+reg        p1_valid = 1'b0, p2_valid = 1'b0;
+reg [15:0] wq_a [0:3];
+reg [7:0]  wq_d [0:3];
+reg [1:0]  wq_rd = 2'd0, wq_wr = 2'd0;
+reg [2:0]  wq_n = 3'd0;
+reg [1:0]  pa_tag = 2'd0;           // 0 write, 1 engine, 2 port 1, 3 port 2
+reg        pa_discard = 1'b0;
+assign video_ram_data_out_a = ec_data;
+wire [15:0] eff1 = {port_hi_1, port_lo_1} + {8'd0, port_idx_1};
+wire [15:0] eff2 = {port_hi_2, port_lo_2} + {8'd0, port_idx_2};
+wire vram_wr_ok  = (wq_n == 3'd0) && !video_ram_wr_a;
+wire vram_eng_ok = vram_wr_ok && ec_valid && ec_addr == video_ram_addr_a;
+initial vram_pa_req = 1'b0;
+
+always @(posedge clk_dot4x) begin : vram_port
+    reg [2:0] qn;
+    qn = wq_n;
+    // a new write: queue it and update the copies
+    if (video_ram_wr_a) begin
+        if (wq_n != 3'd4) begin
+            wq_a[wq_wr] <= video_ram_addr_a;
+            wq_d[wq_wr] <= video_ram_data_in_a;
+            wq_wr <= wq_wr + 2'd1;
+            qn = qn + 3'd1;
+        end
+        ec_addr <= video_ram_addr_a;
+        ec_data <= video_ram_data_in_a;
+        ec_valid <= 1'b1;
+        if (p1_addr == video_ram_addr_a) p1_data <= video_ram_data_in_a;
+        if (p2_addr == video_ram_addr_a) p2_data <= video_ram_data_in_a;
+        if (vram_pa_req && !vram_pa_we && vram_pa_addr == video_ram_addr_a)
+            pa_discard <= 1'b1;
+    end
+    // a finished access
+    if (vram_pa_req && vram_pa_ack) begin
+        vram_pa_req <= 1'b0;
+        pa_discard <= 1'b0;
+        if (vram_pa_we) begin
+            wq_rd <= wq_rd + 2'd1;
+            qn = qn - 3'd1;
+        end else if (!pa_discard && !(video_ram_wr_a && video_ram_addr_a == vram_pa_addr)) begin
+            case (pa_tag)
+            2'd1: begin ec_addr <= vram_pa_addr; ec_data <= vram_pa_q; ec_valid <= 1'b1; end
+            2'd2: begin p1_addr <= vram_pa_addr; p1_data <= vram_pa_q; p1_valid <= 1'b1; end
+            2'd3: begin p2_addr <= vram_pa_addr; p2_data <= vram_pa_q; p2_valid <= 1'b1; end
+            default: ;
+            endcase
+        end
+    end else if (!vram_pa_req) begin
+        // start the next access: queued writes first, then reads
+        if (wq_n != 3'd0) begin
+            vram_pa_req <= 1'b1; vram_pa_we <= 1'b1; pa_tag <= 2'd0;
+            vram_pa_addr <= wq_a[wq_rd]; vram_pa_din <= wq_d[wq_rd];
+        end else if (!video_ram_wr_a && !(p1_valid && p1_addr == eff1)) begin
+            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd2;
+            vram_pa_addr <= eff1;
+        end else if (!video_ram_wr_a && !(p2_valid && p2_addr == eff2)) begin
+            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd3;
+            vram_pa_addr <= eff2;
+        end else if (!video_ram_wr_a && !(ec_valid && ec_addr == video_ram_addr_a)) begin
+            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd1;
+            vram_pa_addr <= video_ram_addr_a;
+        end
+    end
+    wq_n <= qn;
+end
+`else
 VIDEO_RAM video_ram(clk_dot4x,
                     video_ram_wr_a, // CPU can read/write
                     video_ram_addr_a,
@@ -435,6 +530,7 @@ VIDEO_RAM video_ram(clk_dot4x,
                     8'b0,          // Video can only read
                     video_ram_data_out_b
                    );
+`endif // VRAM_SDRAM
 `endif // WITH_RAM
 
 `ifdef CONFIGURABLE_RGB
@@ -1531,7 +1627,11 @@ begin
 `ifdef WITH_RAM
         // CPU read from video mem
         if (video_ram_r)
+`ifdef VRAM_SDRAM
+            dbo[7:0] <= port_selector ? p2_data : p1_data;   // read-ahead copy
+`else
             dbo[7:0] <= video_ram_data_out_a;
+`endif
 `endif
 
 `ifdef CONFIGURABLE_RGB
@@ -1712,7 +1812,14 @@ begin
 
 `ifdef WITH_RAM
         // Handle VRAM block copy here (vmem<->vmem)
+`ifdef VRAM_SDRAM
+        // SDRAM: each step waits for the port (state 0 only for the write
+        // queue, the others for the read data of video_ram_addr_a)
+        if (video_ram_copy_num > 0 &&
+            (video_ram_copy_state == 2'b0 ? vram_wr_ok : vram_eng_ok)) begin
+`else
         if (video_ram_copy_num > 0) begin
+`endif
             if (video_ram_copy_state == 2'b0) begin
                 // read
                 video_ram_addr_a <= video_ram_copy_src[ram_width-1:0];
@@ -1744,21 +1851,33 @@ begin
             end
             video_ram_copy_state <= video_ram_copy_state + 2'b1;
         end
-        else if (video_ram_copy_num == 0 && !video_ram_copy_done) begin
+        else if (video_ram_copy_num == 0 && !video_ram_copy_done
+`ifdef VRAM_SDRAM
+                 && vram_wr_ok   // done once the last byte is written
+`endif
+                 ) begin
             video_ram_copy_done <= 1'b1;
             port_idx_1 <= 8'b0; // signal done
             port_idx_2 <= 8'b0;
             idma <= `TRUE;
         end
         // Handle VMEM block fill here
+`ifdef VRAM_SDRAM
+        if (video_ram_fill_num > 0 && vram_wr_ok) begin
+`else
         if (video_ram_fill_num > 0) begin
+`endif
             video_ram_wr_a <= 1'b1;
             video_ram_addr_a <= video_ram_fill_dst[ram_width-1:0];
             video_ram_data_in_a <= video_ram_fill_val;
             video_ram_fill_dst <= video_ram_fill_dst + 16'b1;
             video_ram_fill_num <= video_ram_fill_num - 16'b1;
         end
-        else if (video_ram_fill_num == 0 && !video_ram_fill_done) begin
+        else if (video_ram_fill_num == 0 && !video_ram_fill_done
+`ifdef VRAM_SDRAM
+                 && vram_wr_ok
+`endif
+                 ) begin
             video_ram_fill_done <= 1'b1;
             port_idx_1 <= 8'b0; // signal done
             port_idx_2 <= 8'b0;
@@ -1772,6 +1891,25 @@ begin
               if (phi_phase_start[2]) begin
                  // setup read from VMEM
                  video_ram_addr_a <= video_ram_copy_src[ram_width-1:0];
+`ifdef VRAM_SDRAM
+              // SDRAM: the byte is read ahead (address set when the previous
+              // one is done); if it is not there yet, this cycle is skipped
+              end else if (phi_phase_start[4]) begin
+                 dma_skip <= !vram_eng_ok;
+                 if (vram_eng_ok) begin
+                    dbo <= video_ram_data_out_a;
+                    rw_ctl <= 1;
+                 end
+              end else if (phi_phase_start[15]) begin
+                 rw_ctl <= 0;
+                 if (!dma_skip) begin
+                    video_dma_copy_num <= video_dma_copy_num - 16'd1;
+                    video_ram_copy_src <= video_ram_copy_src + 16'b1;
+                    video_ram_addr_a <= video_ram_copy_src[ram_width-1:0] + 1'b1;
+                    dma_addr <= dma_addr + 16'b1;
+                 end
+              end
+`else
               end else if (phi_phase_start[4]) begin
                  // setup write to DRAM, address is set in addressgen.v
                  dbo <= video_ram_data_out_a;
@@ -1783,13 +1921,18 @@ begin
                  video_ram_copy_src <= video_ram_copy_src + 16'b1;
                  dma_addr <= dma_addr + 16'b1;
               end
+`endif
            end else begin
               // DRAM->VMEM
               // cycle_type is not valid until [2]
               if (phi_phase_start[2]) begin
                  // setup read from DRAM, address is set in addressgen.v
                  rw_ctl <= 0;
-              end else if (phi_phase_start[0]) begin
+              end else if (phi_phase_start[0]
+`ifdef VRAM_SDRAM
+                           && vram_wr_ok   // else read this byte again next cycle
+`endif
+                           ) begin
                  // do the read from DRAM and setup the write to VMEM
                  video_dma_copy_num <= video_dma_copy_num - 16'd1;
                  video_ram_wr_a <= 1'b1;

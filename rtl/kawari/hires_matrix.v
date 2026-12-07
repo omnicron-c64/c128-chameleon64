@@ -36,12 +36,20 @@ module hires_matrix(
            input hires_badline,
            output reg [10:0] hires_vc,
            output reg [2:0] hires_rc,
+`ifdef VRAM_SDRAM
+           output vc_idle,  // Chameleon: for the SDRAM prefetch (hires_fetch_sdram)
+           output fvc_run,
+`endif
            output reg [14:0] hires_fvc // a fast counter for 16k or 32k bitmap modes
        );
 
 reg [10:0] hires_vc_base;
 reg idle; // I don't know if we ever need to advertise this
 reg [7:0] badline_hist;
+`ifdef VRAM_SDRAM
+assign vc_idle = idle;
+assign fvc_run = (badline_hist != 8'd0);
+`endif
 always @(posedge clk_dot4x)
     if (rst)
     begin

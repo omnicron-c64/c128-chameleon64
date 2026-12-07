@@ -24,7 +24,7 @@ module sdram (
 
 	// interface to the MT48LC16M16 chip
 	output reg [12:0] sd_addr,    // 13 bit multiplexed address bus
-	inout  reg [15:0] sd_data,
+	inout     [15:0] sd_data,
 	output reg [ 1:0] sd_ba,      // two banks
 	output            sd_cs,      // a single chip select
 	output            sd_we,      // write enable
@@ -44,8 +44,30 @@ module sdram (
 
 	input             refresh,    // refresh cycle
 	input             ce,         // cpu/chipset access
-	input             we          // cpu/chipset requests write
+	input             we,         // cpu/chipset requests write
+
+	// Chameleon c64cart: second access per slot ("B access") for the Kawari
+	// video RAM. A slot is 8 clocks; every access above starts on its first
+	// clock (ACTIVE on clock 0, READ/WRITE on clock 2, read data on clock 5).
+	// A B access uses clocks 4-9 in bank 3: ACTIVE on 4, READ/WRITE with auto
+	// precharge on 6, read data captured on clock 1 of the next slot. It is
+	// dropped (b_ok = 0) when the slot's own access is a refresh, is in bank 3
+	// or did not start on clock 0.
+	input             slot0,      // high during the first clk32 tick of every slot
+	input             b_req,      // B access wanted in this slot (held all slot)
+	input             b_we,
+	input      [15:0] b_addr,     // video RAM byte address (low byte lane)
+	input       [7:0] b_din,
+	output reg  [7:0] b_dout,     // read data, valid from clock 1 of the next slot
+	output reg        b_ok,       // the B access of this slot was carried out
+	output reg  [7:0] b_misalign  // count of accesses that started off clock 0
 );
+
+reg [15:0] sd_data_o = 16'hzzzz;
+assign sd_data = sd_data_o;
+
+localparam [7:0] VRAM_BASE = 8'h60;  // word address 0x600000: bank 3
+wire [23:0] b_full = { VRAM_BASE, b_addr };
 
 // no burst configured
 localparam RASCAS_DELAY   = 3'd2;   // tRCD>=20ns -> 2 cycles@64MHz
@@ -80,6 +102,36 @@ always @(posedge clk) begin
 	if(q != 0)
 		q <= q + 3'd1;
 
+end
+
+// slot phase: p is 0 on the clock a slot's own access starts (as q)
+reg [2:0] p = 3'd0;
+reg last_slot0 = 1'b0;
+reg lg_bank3 = 1'b0, lg_refresh = 1'b0, lg_misaligned = 1'b0;
+reg b_go = 1'b0, b_wr = 1'b0, b_rd_pend = 1'b0;
+initial begin
+	b_misalign = 8'd0;
+	b_ok = 1'b0;
+	b_dout = 8'd0;
+end
+always @(posedge clk) begin
+	last_slot0 <= slot0;
+	if(slot0 && !last_slot0)
+		p <= 3'd1;
+	else
+		p <= p + 3'd1;
+	// what the slot's own access is
+	if(q == 0 && ((ce && !last_ce) || (refresh && !last_refresh))) begin
+		lg_bank3 <= (addr[22:21] == 2'b11) && !(refresh && !last_refresh);
+		lg_refresh <= refresh && !last_refresh;
+		lg_misaligned <= (p != 3'd0);
+		if(p != 3'd0 && b_misalign != 8'hff)
+			b_misalign <= b_misalign + 8'd1;
+	end else if(p == 3'd0) begin
+		lg_bank3 <= 1'b0;
+		lg_refresh <= 1'b0;
+		lg_misaligned <= 1'b0;
+	end
 end
 
 // ---------------------------------------------------------------------
@@ -124,7 +176,7 @@ always @(posedge clk) begin
 	sd_cmd  <= CMD_INHIBIT;
 	sd_addr <= (reset != 0)?reset_addr:run_addr;
 	sd_ba   <= addr[22:21];
-	sd_data <= 16'bZZZZZZZZZZZZZZZZ;
+	sd_data_o <= 16'bZZZZZZZZZZZZZZZZ;
 	sd_dqml <= 1;
 	sd_dqmh <= 1;
 
@@ -140,7 +192,7 @@ always @(posedge clk) begin
 		end else if((q == STATE_CMD_CONT)&&(!refresh)) begin
 			if(we) begin
 				sd_cmd <= CMD_WRITE;
-				sd_data <= din;
+				sd_data_o <= din;
 				sd_dqml <= ~bs[0];
 				sd_dqmh <= ~bs[1];
 			end else if(ce) begin
@@ -151,7 +203,43 @@ always @(posedge clk) begin
 		end else if((q == STATE_CMD_DATA) && ce && !we && !refresh) begin
 			dout <= sd_data;
 		end
+
+		// B access (q is 4 or 6 here when the slot's own access runs, so it
+		// issues no command on these clocks)
+		if(p == 3'd4) begin
+			b_go <= 1'b0;
+			b_ok <= 1'b0;
+			if(b_req && !lg_bank3 && !lg_refresh && !lg_misaligned &&
+			   (q == 3'd4 || (q == 3'd0 && !(ce && !last_ce) && !(refresh && !last_refresh)))) begin
+				sd_cmd <= CMD_ACTIVE;
+				sd_addr <= b_full[20:8];
+				sd_ba <= b_full[22:21];
+				b_go <= 1'b1;
+				b_ok <= 1'b1;
+				b_wr <= b_we;
+			end
+		end else if(p == 3'd6 && b_go) begin
+			sd_addr <= { 4'b0010, b_full[23], b_full[7:0] };
+			sd_ba <= b_full[22:21];
+			if(b_wr) begin
+				sd_cmd <= CMD_WRITE;
+				sd_data_o <= { 8'h00, b_din };
+				sd_dqml <= 1'b0;
+				sd_dqmh <= 1'b1;
+			end else begin
+				sd_cmd <= CMD_READ;
+				sd_dqml <= 1'b0;
+				sd_dqmh <= 1'b0;
+			end
+		end
 	end
+	// read data of the B access of the previous slot
+	if(p == 3'd1 && b_rd_pend)
+		b_dout <= sd_data[7:0];
 end
+
+always @(posedge clk)
+	if(p == 3'd6)
+		b_rd_pend <= b_go && !b_wr && (reset == 0);
 
 endmodule

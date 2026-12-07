@@ -30,6 +30,7 @@ module kawari_c64(
 
     input      [11:0] mdata,       // {colour nibble, data} of the VIC fetch
     output     [13:0] vaddr,
+    output            vwe,         // VIC-cycle write of q to RAM at vaddr (DMA VMEM->DRAM)
 
     output            aec,
     output            ba,
@@ -49,6 +50,18 @@ module kawari_c64(
 
     output reg        locked,
     output reg  [6:0] relocks,
+`ifdef VRAM_SDRAM
+    // video RAM in SDRAM: the second access of each slot (sdram.v B port).
+    // vram_req/we/din are valid for the whole slot, vram_addr from tick 2 of
+    // it; vram_ok from tick 3; vram_q from tick 5 (= tick 1 of the next slot)
+    output            vram_req,
+    output            vram_we,
+    output     [15:0] vram_addr,
+    output reg  [7:0] vram_din = 8'd0,
+    input       [7:0] vram_q,
+    input             vram_ok,
+    output            vram_ref_inhibit,  // no SDRAM refresh in this phi
+`endif
     output     [31:0] dbg
 );
 
@@ -131,6 +144,15 @@ assign aec = aec_k;
 assign irq_n = ~irq;
 
 wire pal_wr;
+`ifdef VRAM_SDRAM
+wire        disp_req, claim_next;
+wire [15:0] disp_addr;
+wire        pa_req, pa_we;
+wire [15:0] pa_addr;
+wire  [7:0] pa_din;
+reg         pa_ack = 1'b0;
+reg   [7:0] pa_q = 8'd0;
+`endif
 // A real VIC-II has no reset pin, so an edited Kawari palette survives a C64 reset;
 // only a full reset (or a core restart) brings back the menu palette.
 always @(posedge clk) begin
@@ -174,7 +196,7 @@ vicii vic_inst (
     .ls245_addr_dir(),
     .vic_write_db(),
     .vic_write_ab(),
-    .rw_ctl(),
+    .rw_ctl(vwe),
 `ifdef WITH_EXTENSIONS
     .spi_lock(1'b0),
     .extensions_lock(1'b0),      // extensions can be unlocked by software
@@ -187,8 +209,66 @@ vicii vic_inst (
     .nat_rgb(rgb),
     .nat_pal_wr(pal_wr),
     .nat_hires(hires),
+`ifdef VRAM_SDRAM
+    .vram_tick(tick),
+    .vram_disp_req(disp_req),
+    .vram_claim_next(claim_next),
+    .vram_disp_addr(disp_addr),
+    .vram_ref_inhibit(vram_ref_inhibit),
+    .vram_q(vram_q),
+    .vram_ok(vram_ok),
+    .vram_pa_req(pa_req),
+    .vram_pa_we(pa_we),
+    .vram_pa_addr(pa_addr),
+    .vram_pa_din(pa_din),
+    .vram_pa_ack(pa_ack),
+    .vram_pa_q(pa_q),
+`endif
     .chip()
 );
+
+`ifdef VRAM_SDRAM
+// ---------------------------------------------------------------- video RAM slots
+// The display (hires_fetch_sdram) claims its slots itself. The CPU side
+// (registers.v: port reads/writes, copy, fill, DMA) gets any other slot except
+// slot 1 (refresh, or the display's) and slot 0 when slot 1 refreshes (the
+// bank would still be precharging). One CPU-side access at a time; a dropped
+// one is tried again.
+reg        sel_pa = 1'b0;      // current slot: CPU side
+reg        pa_busy = 1'b0;     // granted, result not back yet
+reg        res_pa = 1'b0, res_ok = 1'b0;
+reg        pa_we_r = 1'b0;
+reg [15:0] pa_addr_r = 16'd0;
+wire [2:0] pa_nslot = tick[4:2] + 3'd1;
+wire       pa_slot_ok = (pa_nslot == 3'd0) ? vram_ref_inhibit :
+                        (pa_nslot == 3'd1) ? 1'b0 : 1'b1;
+always @(posedge clk) begin
+    pa_ack <= 1'b0;
+    if (tick[1:0] == 2'd3) begin
+        res_pa <= sel_pa;
+        res_ok <= vram_ok;
+        sel_pa <= 1'b0;
+        if (pa_req && !pa_busy && !claim_next && pa_slot_ok && locked) begin
+            sel_pa <= 1'b1;
+            pa_busy <= 1'b1;
+            pa_we_r <= pa_we;
+            pa_addr_r <= pa_addr;
+            vram_din <= pa_din;
+        end
+    end
+    if (tick[1:0] == 2'd1 && res_pa) begin
+        res_pa <= 1'b0;
+        pa_busy <= 1'b0;
+        if (res_ok) begin
+            pa_ack <= 1'b1;
+            pa_q <= vram_q;
+        end
+    end
+end
+assign vram_req  = disp_req | sel_pa;
+assign vram_we   = sel_pa & pa_we_r;
+assign vram_addr = sel_pa ? pa_addr_r : disp_addr;
+`endif
 
 // debug: what the Kawari sees on the tick a register write commits
 reg  [7:0] dbg_wcnt = 8'd0;

@@ -33,6 +33,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) s
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) videoram.v]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) colorreg.v]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_addressgen.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_fetch_sdram.v]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_matrix.v]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) hires_pixel_sequencer.v]
 set_global_assignment -name VERILOG_INCLUDE_FILE [file join $::quartus(qip_path) kawari_config.vh]

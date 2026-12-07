@@ -167,7 +167,17 @@ component sdram is port
    bs         : in    std_logic_vector( 1 downto 0);
    refresh    : in    std_logic;
    we         : in    std_logic;
-   ce         : in    std_logic
+   ce         : in    std_logic;
+
+   -- Kawari video RAM: second access of each slot
+   slot0      : in    std_logic;
+   b_req      : in    std_logic;
+   b_we       : in    std_logic;
+   b_addr     : in    std_logic_vector(15 downto 0);
+   b_din      : in    std_logic_vector(7 downto 0);
+   b_dout     : out   std_logic_vector(7 downto 0);
+   b_ok       : out   std_logic;
+   b_misalign : out   std_logic_vector(7 downto 0)
 );
 end component;
 
@@ -768,6 +778,11 @@ end component progressbar;
 	signal real_rst_cnt     : integer range 0 to 65535 := 0;
 	signal st_full_reset    : std_logic;
 	signal kaw_full         : std_logic := '0';
+	-- Kawari video RAM in SDRAM
+	signal vram_req, vram_we, vram_ok, vram_ref_inh, vram_slot0 : std_logic;
+	signal vram_addr        : std_logic_vector(15 downto 0);
+	signal vram_din, vram_q : std_logic_vector(7 downto 0);
+	signal vram_misalign    : std_logic_vector(7 downto 0);
 	signal reset_n          : std_logic;
 	signal led_disks        : std_logic;
 	signal freeze_key  :   std_logic;
@@ -1505,8 +1520,16 @@ begin
 		bs => sdram_bs,
 		init => not pll_locked,
 		we => sdram_we,
-		refresh => idle,
-		ce => sdram_ce
+		refresh => idle and not vram_ref_inh,  -- no refresh while the hires display uses slot 1
+		ce => sdram_ce,
+		slot0 => vram_slot0,
+		b_req => vram_req,
+		b_we => vram_we,
+		b_addr => vram_addr,
+		b_din => vram_din,
+		b_dout => vram_q,
+		b_ok => vram_ok,
+		b_misalign => vram_misalign
 	);
 
 	audio_data_l_mix <= audio_data_l when st_tape_sound = '0' else
@@ -1686,7 +1709,15 @@ begin
 
 		tap_playstop_key => tap_playstop_key,
 		reset_key => reset_key,
-		kaw_full_rst => kaw_full
+		kaw_full_rst => kaw_full,
+		vram_req => vram_req,
+		vram_we => vram_we,
+		vram_addr => vram_addr,
+		vram_din => vram_din,
+		vram_q => vram_q,
+		vram_ok => vram_ok,
+		vram_ref_inh => vram_ref_inh,
+		vram_slot0 => vram_slot0
 	);
 
 	mouse1_en <= '1' when st_mouse_port = "01" else '0';
@@ -2111,6 +2142,8 @@ begin
 							dbg_rd <= std_logic_vector(dbg_bus_q);
 						elsif DBG_ADDR(7 downto 0) = x"3C" then
 							dbg_rd <= "000000" & dbg_bus_req & dbg_bus_ack;
+						elsif DBG_ADDR(7 downto 0) = x"3D" then
+							dbg_rd <= vram_misalign;   -- SDRAM accesses that started off a slot boundary
 						elsif DBG_ADDR(7 downto 0) = x"20" then
 							dbg_rd <= dbg_ext(7 downto 0);
 						elsif DBG_ADDR(7 downto 0) = x"21" then

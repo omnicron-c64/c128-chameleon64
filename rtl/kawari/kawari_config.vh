@@ -29,9 +29,11 @@
 // through the core's own video path (nat_* ports), not the Kawari's RGB/DVI modules.
 `define WITH_EXTENSIONS 1
 `define WITH_RAM 1
-// 8K video RAM (Chameleon size, see common.vh): 80 column text needs exactly 8K
-// (charset $0000, screen $1000, colour $1800); 32K/64K do not fit in block RAM
-`define WITH_8K 1
+// 64K video RAM, as on a real Kawari. 64K does not fit in block RAM, so it is in
+// SDRAM (bank 3), reached through the second access of each SDRAM slot (sdram.v,
+// hires_fetch_sdram.v, registers.v VRAM_SDRAM part, scheduler in kawari_c64.v).
+`define WITH_64K 1
+`define VRAM_SDRAM 1
 `define HIRES_MODES 1
 `define HIRES_RESET 1
 `define CONFIGURABLE_RGB 1
