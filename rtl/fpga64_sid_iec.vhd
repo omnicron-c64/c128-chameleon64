@@ -50,6 +50,8 @@ entity fpga64_sid_iec is
 		vram_we     : out std_logic;
 		vram_addr   : out std_logic_vector(15 downto 0);
 		vram_din    : out std_logic_vector(7 downto 0);
+		vram_pair   : out std_logic;   -- write vram_din2 to vram_addr+1 as well
+		vram_din2   : out std_logic_vector(7 downto 0);
 		vram_q      : in  std_logic_vector(7 downto 0) := (others => '0');
 		vram_ok     : in  std_logic := '0';
 		vram_ref_inh : out std_logic;  -- no SDRAM refresh in this phi
@@ -513,6 +515,8 @@ architecture rtl of fpga64_sid_iec is
 			vram_we  : out std_logic;
 			vram_addr : out std_logic_vector(15 downto 0);
 			vram_din : out std_logic_vector(7 downto 0);
+			vram_pair : out std_logic;
+			vram_din2 : out std_logic_vector(7 downto 0);
 			vram_q   : in  std_logic_vector(7 downto 0);
 			vram_ok  : in  std_logic;
 			vram_ref_inhibit : out std_logic;
@@ -1132,6 +1136,8 @@ begin
 			vram_we => vram_we,
 			vram_addr => vram_addr,
 			vram_din => vram_din,
+			vram_pair => vram_pair,
+			vram_din2 => vram_din2,
 			vram_q => vram_q,
 			vram_ok => vram_ok,
 			vram_ref_inhibit => vram_ref_inh,

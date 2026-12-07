@@ -52,12 +52,18 @@ module sdram (
 	// A B access uses clocks 4-9 in bank 3: ACTIVE on 4, READ/WRITE with auto
 	// precharge on 6, read data captured on clock 1 of the next slot. It is
 	// dropped (b_ok = 0) when the slot's own access is a refresh, is in bank 3
-	// or did not start on clock 0.
+	// or did not start on clock 0. A paired write (b_pair) issues its first WRITE on
+	// clock 6 without auto precharge and a second one (next column, b_din2) with it
+	// on clock 7, a command and data bus clock no other access uses; the bank is
+	// then precharged one clock later than for a single write (still before the
+	// next slot's B access, clock 12).
 	input             slot0,      // high during the first clk32 tick of every slot
 	input             b_req,      // B access wanted in this slot (held all slot)
 	input             b_we,
 	input      [15:0] b_addr,     // video RAM byte address (low byte lane)
 	input       [7:0] b_din,
+	input             b_pair,     // write: also b_din2 to b_addr+1 (same row)
+	input       [7:0] b_din2,
 	output reg  [7:0] b_dout,     // read data, valid from clock 1 of the next slot
 	output reg        b_ok,       // the B access of this slot was carried out
 	output reg  [7:0] b_misalign  // count of accesses that started off clock 0
@@ -108,7 +114,7 @@ end
 reg [2:0] p = 3'd0;
 reg last_slot0 = 1'b0;
 reg lg_bank3 = 1'b0, lg_refresh = 1'b0, lg_misaligned = 1'b0;
-reg b_go = 1'b0, b_wr = 1'b0, b_rd_pend = 1'b0;
+reg b_go = 1'b0, b_wr = 1'b0, b_rd_pend = 1'b0, b_pr = 1'b0;
 initial begin
 	b_misalign = 8'd0;
 	b_ok = 1'b0;
@@ -217,9 +223,10 @@ always @(posedge clk) begin
 				b_go <= 1'b1;
 				b_ok <= 1'b1;
 				b_wr <= b_we;
+				b_pr <= b_we && b_pair && b_addr[7:0] != 8'hff;
 			end
 		end else if(p == 3'd6 && b_go) begin
-			sd_addr <= { 4'b0010, b_full[23], b_full[7:0] };
+			sd_addr <= { 2'b00, !b_pr, 1'b0, b_full[23], b_full[7:0] };
 			sd_ba <= b_full[22:21];
 			if(b_wr) begin
 				sd_cmd <= CMD_WRITE;
@@ -231,6 +238,13 @@ always @(posedge clk) begin
 				sd_dqml <= 1'b0;
 				sd_dqmh <= 1'b0;
 			end
+		end else if(p == 3'd7 && b_go && b_pr) begin
+			sd_cmd <= CMD_WRITE;
+			sd_addr <= { 4'b0010, b_full[23], b_full[7:0] + 8'd1 };
+			sd_ba <= b_full[22:21];
+			sd_data_o <= { 8'h00, b_din2 };
+			sd_dqml <= 1'b0;
+			sd_dqmh <= 1'b1;
 		end
 	end
 	// read data of the B access of the previous slot

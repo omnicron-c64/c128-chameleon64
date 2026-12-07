@@ -19,6 +19,9 @@
 // op C: character pixels (address from op A and op B data), or bitmap byte
 // A slot's address must be valid from its tick 2; its data is valid on
 // vram_q from tick 5 (op B data is used by op C directly from vram_q).
+// Nothing is fetched while the top/bottom border is on (its flag only changes
+// on cycle 63, outside the fetch window), which leaves those lines' slots to
+// the CPU side (fill, copy, blitter).
 module hires_fetch_sdram(
            input clk_dot4x,
            input clk_phi,
@@ -26,6 +29,7 @@ module hires_fetch_sdram(
            input [6:0] cycle_num,
            input [4:0] tick,
            input hires_enabled,
+           input vborder,        // top/bottom border: nothing fetched is shown
            input [2:0] char_pixel_base,
            input [3:0] matrix_base,
            input [3:0] color_base,
@@ -83,7 +87,7 @@ wire [2:0] nslot = tick[4:2] + 3'd1;   // slot starting after this tick (on tick
 // new value directly)
 wire [1:0] op_next =
     (nslot == 3'd1 || nslot == 3'd5) ?
-        ((hires_enabled && win(nh_c, nh_ph) && hires_mode != 3'b100 &&
+        ((hires_enabled && !vborder && win(nh_c, nh_ph) && hires_mode != 3'b100 &&
           (nslot == 3'd5 || ref_inhibit)) ? 2'd1 : 2'd0) :
     (nslot == 3'd2 || nslot == 3'd6) ? ((pf && pf_mode == 3'b000) ? 2'd2 : 2'd0) :
     (nslot == 3'd3 || nslot == 3'd7) ? (pf ? 2'd3 : 2'd0) : 2'd0;
@@ -93,11 +97,11 @@ always @(posedge clk_dot4x) begin
     // refresh decision for the next phi (its slot 1 carries op A); made on
     // tick 27 so the scheduler knows it when it plans slot 0
     if (tick == 5'd27)
-        ref_inhibit <= hires_enabled && win(cycle_num + 7'd1, 1'b1) &&
+        ref_inhibit <= hires_enabled && !vborder && win(cycle_num + 7'd1, 1'b1) &&
                        hires_mode != 3'b100;
 
     if (tick == 5'd3 || tick == 5'd19) begin
-        pf <= hires_enabled && win(nh_c, nh_ph);
+        pf <= hires_enabled && !vborder && win(nh_c, nh_ph);
         pf_mode <= hires_mode;
         pf_cpb <= char_pixel_base;
         pf_rc <= rc;

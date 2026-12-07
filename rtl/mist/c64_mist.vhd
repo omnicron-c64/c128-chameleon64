@@ -175,6 +175,8 @@ component sdram is port
    b_we       : in    std_logic;
    b_addr     : in    std_logic_vector(15 downto 0);
    b_din      : in    std_logic_vector(7 downto 0);
+   b_pair     : in    std_logic;
+   b_din2     : in    std_logic_vector(7 downto 0);
    b_dout     : out   std_logic_vector(7 downto 0);
    b_ok       : out   std_logic;
    b_misalign : out   std_logic_vector(7 downto 0)
@@ -782,6 +784,8 @@ end component progressbar;
 	signal vram_req, vram_we, vram_ok, vram_ref_inh, vram_slot0 : std_logic;
 	signal vram_addr        : std_logic_vector(15 downto 0);
 	signal vram_din, vram_q : std_logic_vector(7 downto 0);
+	signal vram_pair        : std_logic;
+	signal vram_din2        : std_logic_vector(7 downto 0);
 	signal vram_misalign    : std_logic_vector(7 downto 0);
 	signal reset_n          : std_logic;
 	signal led_disks        : std_logic;
@@ -1527,6 +1531,8 @@ begin
 		b_we => vram_we,
 		b_addr => vram_addr,
 		b_din => vram_din,
+		b_pair => vram_pair,
+		b_din2 => vram_din2,
 		b_dout => vram_q,
 		b_ok => vram_ok,
 		b_misalign => vram_misalign
@@ -1714,6 +1720,8 @@ begin
 		vram_we => vram_we,
 		vram_addr => vram_addr,
 		vram_din => vram_din,
+		vram_pair => vram_pair,
+		vram_din2 => vram_din2,
 		vram_q => vram_q,
 		vram_ok => vram_ok,
 		vram_ref_inh => vram_ref_inh,

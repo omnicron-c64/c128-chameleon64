@@ -58,6 +58,8 @@ module kawari_c64(
     output            vram_we,
     output     [15:0] vram_addr,
     output reg  [7:0] vram_din = 8'd0,
+    output            vram_pair,         // write vram_din2 to vram_addr+1 too
+    output reg  [7:0] vram_din2 = 8'd0,
     input       [7:0] vram_q,
     input             vram_ok,
     output            vram_ref_inhibit,  // no SDRAM refresh in this phi
@@ -149,8 +151,11 @@ wire        disp_req, claim_next;
 wire [15:0] disp_addr;
 wire        pa_req, pa_we;
 wire [15:0] pa_addr;
-wire  [7:0] pa_din;
+wire  [7:0] pa_din, pa_din2;
+wire        pa_pair;
+wire        disp_ri;            // the display uses slot 1 of the next phi
 reg         pa_ack = 1'b0;
+reg         pa_take = 1'b0, pa_ok = 1'b0;
 reg   [7:0] pa_q = 8'd0;
 `endif
 // A real VIC-II has no reset pin, so an edited Kawari palette survives a C64 reset;
@@ -214,14 +219,18 @@ vicii vic_inst (
     .vram_disp_req(disp_req),
     .vram_claim_next(claim_next),
     .vram_disp_addr(disp_addr),
-    .vram_ref_inhibit(vram_ref_inhibit),
+    .vram_ref_inhibit(disp_ri),
     .vram_q(vram_q),
     .vram_ok(vram_ok),
     .vram_pa_req(pa_req),
     .vram_pa_we(pa_we),
     .vram_pa_addr(pa_addr),
     .vram_pa_din(pa_din),
+    .vram_pa_pair(pa_pair),
+    .vram_pa_din2(pa_din2),
+    .vram_pa_take(pa_take),
     .vram_pa_ack(pa_ack),
+    .vram_pa_ok(pa_ok),
     .vram_pa_q(pa_q),
 `endif
     .chip()
@@ -231,42 +240,58 @@ vicii vic_inst (
 // ---------------------------------------------------------------- video RAM slots
 // The display (hires_fetch_sdram) claims its slots itself. The CPU side
 // (registers.v: port reads/writes, copy, fill, DMA) gets any other slot except
-// slot 1 (refresh, or the display's) and slot 0 when slot 1 refreshes (the
-// bank would still be precharging). One CPU-side access at a time; a dropped
-// one is tried again.
+// slot 1 and slot 0 in a phi with a refresh (slot 1 refreshes; the bank would
+// still be precharging in slot 0); a slot 1 the display claims stays its own. Pipelined: a request is latched for the
+// next slot (pa_take), so registers.v can offer the next one for the slot
+// after; every granted slot gives one result (pa_ack, in order) that says
+// whether the access was done (pa_ok) or dropped (registers.v retries).
 reg        sel_pa = 1'b0;      // current slot: CPU side
-reg        pa_busy = 1'b0;     // granted, result not back yet
 reg        res_pa = 1'b0, res_ok = 1'b0;
-reg        pa_we_r = 1'b0;
+reg        pa_we_r = 1'b0, pa_pair_r = 1'b0;
 reg [15:0] pa_addr_r = 16'd0;
+// Refresh borrowing: while the CPU side has work, it may also skip the
+// refresh of a phi (slot 1 and slot 0 become usable), as long as refreshes
+// keep up an average of one per 4 phi (2x the SDRAM's 7.8 us): racc goes up
+// by 1 per phi and down by 4 per refresh, and it must be below 6 to skip.
+reg        pa_ri = 1'b0;
+reg  [6:0] racc = 7'd0;
+assign vram_ref_inhibit = disp_ri | pa_ri;
+always @(posedge clk) begin
+    if (tick == 5'd8)           // slot 1 of this phi is over
+        racc <= vram_ref_inhibit ? (racc == 7'd127 ? racc : racc + 7'd1)
+                                 : (racc > 7'd3 ? racc - 7'd3 : 7'd0);
+    if (tick == 5'd27)          // for the next phi, as the display decides
+        pa_ri <= pa_req && racc < 7'd6 && locked;
+end
 wire [2:0] pa_nslot = tick[4:2] + 3'd1;
-wire       pa_slot_ok = (pa_nslot == 3'd0) ? vram_ref_inhibit :
-                        (pa_nslot == 3'd1) ? 1'b0 : 1'b1;
+wire       pa_slot_ok = (pa_nslot == 3'd0 || pa_nslot == 3'd1) ? vram_ref_inhibit : 1'b1;
 always @(posedge clk) begin
     pa_ack <= 1'b0;
+    pa_take <= 1'b0;
     if (tick[1:0] == 2'd3) begin
         res_pa <= sel_pa;
         res_ok <= vram_ok;
         sel_pa <= 1'b0;
-        if (pa_req && !pa_busy && !claim_next && pa_slot_ok && locked) begin
+        if (pa_req && !claim_next && pa_slot_ok && locked) begin
             sel_pa <= 1'b1;
-            pa_busy <= 1'b1;
+            pa_take <= 1'b1;
             pa_we_r <= pa_we;
+            pa_pair_r <= pa_we && pa_pair;
             pa_addr_r <= pa_addr;
             vram_din <= pa_din;
+            vram_din2 <= pa_din2;
         end
     end
     if (tick[1:0] == 2'd1 && res_pa) begin
         res_pa <= 1'b0;
-        pa_busy <= 1'b0;
-        if (res_ok) begin
-            pa_ack <= 1'b1;
-            pa_q <= vram_q;
-        end
+        pa_ack <= 1'b1;
+        pa_ok <= res_ok;
+        pa_q <= vram_q;
     end
 end
 assign vram_req  = disp_req | sel_pa;
 assign vram_we   = sel_pa & pa_we_r;
+assign vram_pair = sel_pa & pa_pair_r;
 assign vram_addr = sel_pa ? pa_addr_r : disp_addr;
 `endif
 

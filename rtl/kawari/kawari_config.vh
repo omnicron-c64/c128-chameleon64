@@ -35,6 +35,8 @@
 `define WITH_64K 1
 `define VRAM_SDRAM 1
 `define HIRES_MODES 1
+// hardware blitter (registers.v; waits for the SDRAM video RAM via blit_hold)
+`define WITH_BLITTER 1
 `define HIRES_RESET 1
 `define CONFIGURABLE_RGB 1
 // multiply/divide registers ($D02F-$D033)

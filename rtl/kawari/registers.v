@@ -182,7 +182,11 @@ module registers
            output reg vram_pa_we,
            output reg [15:0] vram_pa_addr,
            output reg [7:0] vram_pa_din,
-           input vram_pa_ack,
+           output vram_pa_pair,          // write vram_pa_din2 to vram_pa_addr+1 too
+           output reg [7:0] vram_pa_din2,
+           input vram_pa_take,      // request latched (offer the next one)
+           input vram_pa_ack,       // result of the oldest access in flight
+           input vram_pa_ok,        // ... done (else dropped)
            input [7:0] vram_pa_q,
 `endif
 `ifdef HIRES_MODES
@@ -358,6 +362,11 @@ reg blit_init;
 wire [2:0] PIXELS_PER_BYTE;
 assign PIXELS_PER_BYTE = hires_mode == 3'b011 ? 3'd4 : 3'd2;
 
+// Chameleon (video RAM in SDRAM): the state machine waits in the read states
+// until the byte has been read and in the write state until the write
+// queue is empty (block RAM answers in time, so it never waits there).
+wire blit_hold;
+
 `endif // WITH_BLITTER
 
 `endif // WITH_RAM
@@ -439,14 +448,21 @@ assign video_ram_addr_b = {8'b0, `VIDEO_RAM_LO_PAD};
 // instruction is complete.
 `ifdef VRAM_SDRAM
 // Chameleon: the video RAM is in SDRAM, reached through vram_pa_* (one access
-// at a time, acknowledged after up to a few microseconds). Port A of the
-// block RAM is modelled here:
+// per granted SDRAM slot, pipelined: the next one is offered as soon as the
+// last was taken; results come back in order, done or dropped). Port A of
+// the block RAM is modelled here:
 // - writes (video_ram_wr_a) go into a queue and are written through to the
-//   copies below, so a following read sees the new value at once;
+//   copies below, so a following read sees the new value at once; engines
+//   only wait for room in the queue (vram_wq_ok), the queue drains behind;
+// - reads are offered only when every queued write has been issued, so the
+//   SDRAM (in order) returns data that includes them;
 // - video_ram_data_out_a holds the data of video_ram_addr_a once it has been
-//   read (vram_eng_ok); copy and DMA wait for that;
+//   read (vram_eng_ok); copy, DMA and the blitter wait for that;
 // - the CPU's port reads come from a read-ahead copy per port, refreshed
-//   whenever the port's address changes.
+//   whenever the port's address changes;
+// - a dropped access (rare: SDRAM slot not usable) makes the results still in
+//   flight behind it void; the writes from the oldest not-done one on are
+//   issued again (same order, so the end state is right) and reads re-read.
 assign video_ram_data_out_b = 8'd0;
 reg [7:0]  ec_data = 8'd0;          // data of ec_addr (engines)
 reg [15:0] ec_addr = 16'd0;
@@ -454,72 +470,179 @@ reg        ec_valid = 1'b0;
 reg [7:0]  p1_data = 8'd0, p2_data = 8'd0;   // read-ahead for port 1 / 2
 reg [15:0] p1_addr = 16'd0, p2_addr = 16'd0;
 reg        p1_valid = 1'b0, p2_valid = 1'b0;
-reg [15:0] wq_a [0:3];
-reg [7:0]  wq_d [0:3];
-reg [1:0]  wq_rd = 2'd0, wq_wr = 2'd0;
-reg [2:0]  wq_n = 3'd0;
-reg [1:0]  pa_tag = 2'd0;           // 0 write, 1 engine, 2 port 1, 3 port 2
-reg        pa_discard = 1'b0;
+reg [15:0] wq_a [0:7];
+reg [7:0]  wq_d [0:7];
+reg [2:0]  wq_rd = 3'd0, wq_wr = 3'd0, wq_is = 3'd0;
+reg [3:0]  wq_n = 4'd0;             // queued writes not done yet
+reg [3:0]  wq_un = 4'd0;            // ... of which not issued yet
+reg [2:0]  pa_tag = 3'd0;           // 0 write, 1 engine, 2 port 1, 3 port 2, 4/5 blit src/dst
+// blitter read-ahead: the next src byte, and (not for a plain copy) the next
+// dst byte, fetched while the pixels of the current one are worked on
+reg [7:0]  bs_data = 8'd0, bd_data = 8'd0;
+reg [15:0] bs_addr = 16'd0, bd_addr = 16'd0;
+reg        bs_valid = 1'b0, bd_valid = 1'b0;
+`ifdef WITH_BLITTER
+wire [15:0] bs_tgt = blit_src_cur + {7'b0, blit_src_pos};
+wire [15:0] bd_tgt = blit_dst_cur + {7'b0, blit_dst_pos} + {15'd0, blit_dst_avail != 3'd0};
+wire        bs_on = !blit_done;
+wire        bd_on = !blit_done && blit_flags[3:0] != 4'd0;
+`else
+wire [15:0] bs_tgt = 16'd0, bd_tgt = 16'd0;
+wire        bs_on = 1'b0, bd_on = 1'b0;
+`endif
+// accesses taken by the slot arbiter, result not back yet (oldest in 0)
+reg [1:0]  if_n = 2'd0;
+reg        if_we0 = 1'b0, if_we1 = 1'b0, if_pr0 = 1'b0, if_pr1 = 1'b0;
+reg [2:0]  if_tag0 = 3'd0, if_tag1 = 3'd0;
+reg [15:0] if_ad0 = 16'd0, if_ad1 = 16'd0;
+reg        if_dc0 = 1'b0, if_dc1 = 1'b0;   // read: its address was written since
+reg [1:0]  if_skip = 2'd0;          // results to ignore after a drop
+reg        off_dc = 1'b0;           // the offered read's address was written
+reg        off_pr = 1'b0;           // the offered write is a pair
+reg  [5:1] rd_pend = 5'd0;          // a read of this tag is offered or in flight
+reg  [5:1] rd_done = 5'd0;          // its result is stored this clock: pending one more
+assign vram_pa_pair = off_pr;
 assign video_ram_data_out_a = ec_data;
 wire [15:0] eff1 = {port_hi_1, port_lo_1} + {8'd0, port_idx_1};
 wire [15:0] eff2 = {port_hi_2, port_lo_2} + {8'd0, port_idx_2};
-wire vram_wr_ok  = (wq_n == 3'd0) && !video_ram_wr_a;
-wire vram_eng_ok = vram_wr_ok && ec_valid && ec_addr == video_ram_addr_a;
+wire vram_wr_ok  = (wq_n == 4'd0) && !video_ram_wr_a;       // all written
+wire vram_wq_ok  = (wq_n < 4'd7) && !video_ram_wr_a;        // room to write
+wire vram_eng_ok = ec_valid && ec_addr == video_ram_addr_a && !video_ram_wr_a;
+// the next two queued writes go to adjacent bytes of one SDRAM row
+wire [2:0] wq_is1 = wq_is + 3'd1;
+wire wq_pairable = wq_un >= 4'd2 && wq_a[wq_is][7:0] != 8'hff &&
+                   wq_a[wq_is1] == wq_a[wq_is] + 16'd1;
 initial vram_pa_req = 1'b0;
+`ifdef WITH_BLITTER
+// a plain copy that overwrites a whole aligned dst byte needs no dst read
+wire blit_dst_skip = blit_flags[3:0] == 4'd0 && blit_dst_align == 2'd0 &&
+                     ({1'b0, blit_pixels_written} + {13'd0, PIXELS_PER_BYTE} <= {1'b0, blit_width});
+wire bs_hit = bs_valid && bs_addr == bs_tgt;
+wire bd_hit = bd_valid && bd_addr == bd_tgt;
+// state 1 / 3 need no wait state when the byte is not needed or already here
+wire blit_dst_ready = blit_dst_avail != 3'd0 || blit_dst_skip || (bd_on && bd_hit);
+wire blit_src_ready = blit_src_avail != 3'd0 || bs_hit;
+assign blit_hold = (blit_state == 3'd2 && blit_dst_avail == 3'd0 && !blit_dst_skip &&
+                    !(bd_on ? bd_hit : vram_eng_ok)) ||
+                   (blit_state == 3'd4 && blit_src_avail == 3'd0 && !bs_hit) ||
+                   (blit_state == 3'd7 && blit_out_avail == PIXELS_PER_BYTE && !vram_wq_ok);
+`endif
 
 always @(posedge clk_dot4x) begin : vram_port
-    reg [2:0] qn;
-    qn = wq_n;
-    // a new write: queue it and update the copies
+    reg [3:0] qn, un;
+    reg [1:0] fn;
+    reg [2:0] ip;
+    reg       drop;
+    reg [5:1] pend, done;
+    reg       we0, we1, pr0, pr1, dc0, dc1, odc;
+    reg [2:0] tg0, tg1;
+    reg [15:0] ad0, ad1;
+    qn = wq_n; un = wq_un; fn = if_n; ip = wq_is; drop = 1'b0;
+    pend = rd_pend & ~rd_done; done = 5'd0;
+    we0 = if_we0; we1 = if_we1; pr0 = if_pr0; pr1 = if_pr1; dc0 = if_dc0; dc1 = if_dc1;
+    tg0 = if_tag0; tg1 = if_tag1; ad0 = if_ad0; ad1 = if_ad1; odc = off_dc;
+
+    // the result of the oldest access in flight
+    if (vram_pa_ack && fn != 2'd0) begin
+        // a read's copy register is written at the end of this clock: keep its
+        // tag pending until then, or the offer below would read it again
+        if (!we0) done[tg0] = 1'b1;
+        if (if_skip != 2'd0) begin
+            if_skip <= if_skip - 2'd1;          // void (behind a drop)
+        end else if (!vram_pa_ok) begin
+            // dropped: void the rest in flight, issue the writes again
+            drop = 1'b1;
+            if_skip <= fn - 2'd1;
+            ip = wq_rd;
+            un = qn;
+            if (vram_pa_req) begin              // withdraw the offer
+                vram_pa_req <= 1'b0;
+                if (!vram_pa_we) pend[pa_tag] = 1'b0;
+            end
+        end else if (we0) begin
+            wq_rd <= wq_rd + (pr0 ? 3'd2 : 3'd1);
+            qn = qn - (pr0 ? 4'd2 : 4'd1);
+        end else if (!dc0 && !(video_ram_wr_a && video_ram_addr_a == ad0)) begin
+            case (tg0)
+            3'd1: begin ec_addr <= ad0; ec_data <= vram_pa_q; ec_valid <= 1'b1; end
+            3'd2: begin p1_addr <= ad0; p1_data <= vram_pa_q; p1_valid <= 1'b1; end
+            3'd3: begin p2_addr <= ad0; p2_data <= vram_pa_q; p2_valid <= 1'b1; end
+            3'd4: begin bs_addr <= ad0; bs_data <= vram_pa_q; bs_valid <= 1'b1; end
+            3'd5: begin bd_addr <= ad0; bd_data <= vram_pa_q; bd_valid <= 1'b1; end
+            default: ;
+            endcase
+        end
+        we0 = we1; pr0 = pr1; tg0 = tg1; ad0 = ad1; dc0 = dc1;
+        fn = fn - 2'd1;
+    end
+    // the offered access was taken for the next slot
+    if (vram_pa_take && vram_pa_req && !drop) begin
+        vram_pa_req <= 1'b0;
+        if (fn == 2'd0) begin we0 = vram_pa_we; pr0 = off_pr; tg0 = pa_tag; ad0 = vram_pa_addr; dc0 = odc; end
+        else            begin we1 = vram_pa_we; pr1 = off_pr; tg1 = pa_tag; ad1 = vram_pa_addr; dc1 = odc; end
+        fn = fn + 2'd1;
+        if (vram_pa_we) begin
+            ip = ip + (off_pr ? 3'd2 : 3'd1);
+            un = un - (off_pr ? 4'd2 : 4'd1);
+        end
+    end
+    // a new write: queue it and update the copies and the reads under way
     if (video_ram_wr_a) begin
-        if (wq_n != 3'd4) begin
+        if (wq_n != 4'd8) begin
             wq_a[wq_wr] <= video_ram_addr_a;
             wq_d[wq_wr] <= video_ram_data_in_a;
-            wq_wr <= wq_wr + 2'd1;
-            qn = qn + 3'd1;
+            wq_wr <= wq_wr + 3'd1;
+            qn = qn + 4'd1;
+            un = un + 4'd1;
         end
         ec_addr <= video_ram_addr_a;
         ec_data <= video_ram_data_in_a;
         ec_valid <= 1'b1;
         if (p1_addr == video_ram_addr_a) p1_data <= video_ram_data_in_a;
         if (p2_addr == video_ram_addr_a) p2_data <= video_ram_data_in_a;
-        if (vram_pa_req && !vram_pa_we && vram_pa_addr == video_ram_addr_a)
-            pa_discard <= 1'b1;
+        if (bs_addr == video_ram_addr_a) bs_data <= video_ram_data_in_a;
+        if (bd_addr == video_ram_addr_a) bd_data <= video_ram_data_in_a;
+        if (fn != 2'd0 && ad0 == video_ram_addr_a) dc0 = 1'b1;
+        if (fn == 2'd2 && ad1 == video_ram_addr_a) dc1 = 1'b1;
+        if (vram_pa_addr == video_ram_addr_a) odc = 1'b1;
     end
-    // a finished access
-    if (vram_pa_req && vram_pa_ack) begin
-        vram_pa_req <= 1'b0;
-        pa_discard <= 1'b0;
-        if (vram_pa_we) begin
-            wq_rd <= wq_rd + 2'd1;
-            qn = qn - 3'd1;
-        end else if (!pa_discard && !(video_ram_wr_a && video_ram_addr_a == vram_pa_addr)) begin
-            case (pa_tag)
-            2'd1: begin ec_addr <= vram_pa_addr; ec_data <= vram_pa_q; ec_valid <= 1'b1; end
-            2'd2: begin p1_addr <= vram_pa_addr; p1_data <= vram_pa_q; p1_valid <= 1'b1; end
-            2'd3: begin p2_addr <= vram_pa_addr; p2_data <= vram_pa_q; p2_valid <= 1'b1; end
-            default: ;
-            endcase
-        end
-    end else if (!vram_pa_req) begin
-        // start the next access: queued writes first, then reads
-        if (wq_n != 3'd0) begin
-            vram_pa_req <= 1'b1; vram_pa_we <= 1'b1; pa_tag <= 2'd0;
-            vram_pa_addr <= wq_a[wq_rd]; vram_pa_din <= wq_d[wq_rd];
-        end else if (!video_ram_wr_a && !(p1_valid && p1_addr == eff1)) begin
-            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd2;
-            vram_pa_addr <= eff1;
-        end else if (!video_ram_wr_a && !(p2_valid && p2_addr == eff2)) begin
-            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd3;
-            vram_pa_addr <= eff2;
-        end else if (!video_ram_wr_a && !(ec_valid && ec_addr == video_ram_addr_a)) begin
-            vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 2'd1;
-            vram_pa_addr <= video_ram_addr_a;
+    // offer the next access: queued writes first, then reads (only with every
+    // write issued, so that the SDRAM returns data that includes them)
+    if (!vram_pa_req && !drop && fn != 2'd2 && !vram_pa_take) begin
+        if (wq_un != 4'd0) begin
+            vram_pa_req <= 1'b1; vram_pa_we <= 1'b1; pa_tag <= 3'd0;
+            vram_pa_addr <= wq_a[wq_is]; vram_pa_din <= wq_d[wq_is];
+            vram_pa_din2 <= wq_d[wq_is1];
+            off_pr <= wq_pairable;
+        end else if (!video_ram_wr_a) begin
+            odc = 1'b0;
+            off_pr <= 1'b0;
+            if (!pend[2] && !(p1_valid && p1_addr == eff1)) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd2;
+                vram_pa_addr <= eff1; pend[2] = 1'b1;
+            end else if (!pend[3] && !(p2_valid && p2_addr == eff2)) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd3;
+                vram_pa_addr <= eff2; pend[3] = 1'b1;
+            end else if (!pend[1] && !(ec_valid && ec_addr == video_ram_addr_a)) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd1;
+                vram_pa_addr <= video_ram_addr_a; pend[1] = 1'b1;
+            end else if (!pend[4] && bs_on && !(bs_valid && bs_addr == bs_tgt)) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd4;
+                vram_pa_addr <= bs_tgt; pend[4] = 1'b1;
+            end else if (!pend[5] && bd_on && !(bd_valid && bd_addr == bd_tgt)) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd5;
+                vram_pa_addr <= bd_tgt; pend[5] = 1'b1;
+            end
         end
     end
-    wq_n <= qn;
+    wq_n <= qn; wq_un <= un; wq_is <= ip; if_n <= fn; rd_pend <= pend; rd_done <= done; off_dc <= odc;
+    if_we0 <= we0; if_we1 <= we1; if_pr0 <= pr0; if_pr1 <= pr1; if_dc0 <= dc0; if_dc1 <= dc1;
+    if_tag0 <= tg0; if_tag1 <= tg1; if_ad0 <= ad0; if_ad1 <= ad1;
 end
 `else
+`ifdef WITH_BLITTER
+assign blit_hold = 1'b0;
+`endif
 VIDEO_RAM video_ram(clk_dot4x,
                     video_ram_wr_a, // CPU can read/write
                     video_ram_addr_a,
@@ -1558,9 +1681,12 @@ begin
                                         blit_width <= u_op_1[9:0];
                                         blit_height <= u_op_2[9:0];
                                         // src_ptr = base + x / PIXELS_PER_BYTE + y * STRIDE
+                                        // Chameleon: x / PIXELS_PER_BYTE as a shift (it is
+                                        // 2 or 4); a divider here failed timing
                                         blit_src_ptr <=
                                             { port_idx_1, port_idx_2 } +
-                                            { port_hi_1, port_lo_1 } / { 13'b0, PIXELS_PER_BYTE } +
+                                            (PIXELS_PER_BYTE == 3'd4 ? { 2'b0, port_hi_1, port_lo_1[7:2] }
+                                                                     : { 1'b0, port_hi_1, port_lo_1[7:1] }) +
                                             port_lo_2 * port_hi_2;
                                         blit_src_x <= port_lo_1[1:0];
                                         blit_src_stride <= port_hi_2;
@@ -1570,7 +1696,8 @@ begin
                                         // dst_ptr = base + x / PIXELS_PER_BYTE + y * STRIDE
                                         blit_dst_ptr <=
                                             { port_idx_1, port_idx_2 } +
-                                            { port_hi_1, port_lo_1 } / { 13'b0, PIXELS_PER_BYTE } +
+                                            (PIXELS_PER_BYTE == 3'd4 ? { 2'b0, port_hi_1, port_lo_1[7:2] }
+                                                                     : { 1'b0, port_hi_1, port_lo_1[7:1] }) +
                                              port_lo_2 * port_hi_2;
                                         blit_dst_x <= port_lo_1[1:0];
                                         blit_dst_stride <= port_hi_2;
@@ -1816,7 +1943,7 @@ begin
         // SDRAM: each step waits for the port (state 0 only for the write
         // queue, the others for the read data of video_ram_addr_a)
         if (video_ram_copy_num > 0 &&
-            (video_ram_copy_state == 2'b0 ? vram_wr_ok : vram_eng_ok)) begin
+            (video_ram_copy_state == 2'b0 ? vram_wq_ok : vram_eng_ok)) begin
 `else
         if (video_ram_copy_num > 0) begin
 `endif
@@ -1863,7 +1990,7 @@ begin
         end
         // Handle VMEM block fill here
 `ifdef VRAM_SDRAM
-        if (video_ram_fill_num > 0 && vram_wr_ok) begin
+        if (video_ram_fill_num > 0 && vram_wq_ok) begin
 `else
         if (video_ram_fill_num > 0) begin
 `endif
@@ -1955,7 +2082,7 @@ begin
         // We draw pixels from src or dst from the upper bits (from the left).
         // We shift pixels into our out byte (from the right).
         // When the out byte is full of pixels, we flush to memory.
-        if (!blit_done) begin
+        if (!blit_done && !blit_hold) begin
            //$display("blit state %d",blit_state);
            case (blit_state)
              // init
@@ -1990,7 +2117,12 @@ begin
              end
              3'd1: begin
                 // Do we need to read dst pixels?
+`ifdef VRAM_SDRAM
+                // (read-ahead bd_* when not a plain copy; none if skipped)
+                if (blit_dst_avail == 0 && !blit_dst_skip && !bd_on) begin
+`else
                 if (blit_dst_avail == 0) begin
+`endif
                    video_ram_addr_a <= blit_dst_cur + {7'b0, blit_dst_pos};
                 end
              end
@@ -2004,13 +2136,19 @@ begin
 $display("blit dst read %02x from %4x", video_ram_data_out_a, video_ram_addr_a);
                    blit_dst_avail = PIXELS_PER_BYTE;
 $display("blit dst avail %d", blit_dst_avail);
+`ifdef VRAM_SDRAM
+                   blit_d = bd_on ? bd_data : video_ram_data_out_a;
+`else
                    blit_d = video_ram_data_out_a;
+`endif
                 end
 
                 // Do we need to read src pixels?
+`ifndef VRAM_SDRAM
                 if (blit_src_avail == 0) begin
                    video_ram_addr_a <= blit_src_cur + {7'b0, blit_src_pos};
                 end
+`endif
              end
              3'd4:
                 // Need to wait for read
@@ -2022,7 +2160,11 @@ $display("blit dst avail %d", blit_dst_avail);
 $display("blit src read %02x from %4x", video_ram_data_out_a, video_ram_addr_a);
                    blit_src_avail = PIXELS_PER_BYTE;
 $display("blit src avail %d", blit_src_avail);
+`ifdef VRAM_SDRAM
+                   blit_s = bs_data;   // read-ahead (state 4 waited for it)
+`else
                    blit_s = video_ram_data_out_a;
+`endif
                    // We advance our src byte index here. If we hit the src stride,
                    // move to the next src line and reset src alignment.
                    blit_src_pos = blit_src_pos + 1;
@@ -2183,7 +2325,20 @@ $display("blit next src line");
                 end
              end
           endcase
+`ifdef VRAM_SDRAM
+          // skip the wait states when there is nothing to wait for, and
+          // state 0 between pixels (5 clocks per pixel instead of 8)
+          if (blit_state == 3'd7 || (blit_state == 3'd0 && !blit_init))
+             blit_state <= 3'd1;
+          else if (blit_state == 3'd1 && blit_dst_ready)
+             blit_state <= 3'd3;
+          else if (blit_state == 3'd3 && blit_src_ready)
+             blit_state <= 3'd5;
+          else
+             blit_state <= blit_state + 1;
+`else
           blit_state <= blit_state + 1;
+`endif
         end
 `endif // WITH_BLITTER
 

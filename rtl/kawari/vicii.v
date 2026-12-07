@@ -69,7 +69,11 @@ module vicii
            output vram_pa_we,
            output [15:0] vram_pa_addr,
            output [7:0] vram_pa_din,
-           input vram_pa_ack,
+           output vram_pa_pair,          // write vram_pa_din2 to vram_pa_addr+1 too
+           output [7:0] vram_pa_din2,
+           input vram_pa_take,           // request latched for the next slot
+           input vram_pa_ack,            // a result (in order): ok or dropped
+           input vram_pa_ok,
            input [7:0] vram_pa_q,
 `endif
            input clk_dot4x,
@@ -963,6 +967,7 @@ hires_fetch_sdram vic_hires_fetch(
                      .cycle_num(cycle_num),
                      .tick(vram_tick),
                      .hires_enabled(hires_enabled),
+                     .vborder(top_bot_border),
                      .char_pixel_base(hires_char_pixel_base),
                      .matrix_base(hires_matrix_base),
                      .color_base(hires_color_base),
@@ -1205,7 +1210,11 @@ registers vic_registers(
               .vram_pa_we(vram_pa_we),
               .vram_pa_addr(vram_pa_addr),
               .vram_pa_din(vram_pa_din),
+              .vram_pa_pair(vram_pa_pair),
+              .vram_pa_din2(vram_pa_din2),
+              .vram_pa_take(vram_pa_take),
               .vram_pa_ack(vram_pa_ack),
+              .vram_pa_ok(vram_pa_ok),
               .vram_pa_q(vram_pa_q),
 `endif
 `ifdef HIRES_MODES
