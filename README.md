@@ -6,12 +6,14 @@ by Randy Rossi, including the Kawari extensions (64 KB video RAM, 80 columns, hi
 hardware math, block copy/fill, DMA and the blitter).
 
 It is built on [c64-chameleon64](https://github.com/omnicron-c64/c64-chameleon64) (the MiST C64 core on the
-Chameleon with DeMiSTify); that core's features and build steps are described further down.
+Chameleon with DeMiSTify); that core's description and build steps follow further down. For a standalone
+Chameleon C64 core, use c64-chameleon64.
 
 ## How it works
 
-- **The real C64 is required.** The core uses the C64's own **SID** and **CIA 1/2** over the cartridge bus,
-  and its keyboard and joysticks. The **REU** and the **1541** stay in the FPGA.
+- **The real C64 is required - there is no standalone mode.** Unlike c64-chameleon64, this core does not
+  run on its own or in the docking station: it uses the C64's own **SID** and **CIA 1/2** over the cartridge
+  bus, and its keyboard and joysticks. The **REU** and the **1541** stay in the FPGA.
 - The FPGA C64 runs **one cycle per real phi2**: a PLL on the C64 dot clock (x4) locks the core to the
   machine, 32 ticks per cycle. SID and CIA accesses go out on the real bus in the same cycle; the real
   VIC-II is blanked so BA stays high, and the picture comes from the Chameleon's VGA output.
@@ -61,6 +63,14 @@ timing-sensitive program runs - the debug reads disturb its bus accesses.
 
 # Base core: c64-chameleon64
 
+This part describes the parent core, kept for its build steps and background. In kawari-chameleon64:
+
+- there is **no standalone or docking-station mode** - the core needs the C64;
+- the **CIAs are the C64's own** (the FPGA CIAs were removed), so the `mos6526.v` / dd0dtest work below
+  does not apply here;
+- the **FPGA SID is muted** (the C64's SID plays), so the SID notes below don't apply either;
+- **Turbo, UCI and the freezer cartridges** are inherited but have not been tested on the cartridge bus.
+
 The MiST C64 core (mist-devel/c64, itself derived from the MiSTer C64 core and Peter Wendrich's FPGA-64)
 ported to the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) with [DeMiSTify](https://github.com/robinsonb5/DeMiSTify),
 plus Ultimate 64-style extras.
@@ -68,7 +78,8 @@ plus Ultimate 64-style extras.
 ## Features added for the Chameleon
 
 - **Chameleon V1 board support** via DeMiSTify (832 controller CPU, OSD, SD card), standalone with the
-  joystick adapter/docking station, or on a real C64's cartridge port using its keyboard and joysticks.
+  joystick adapter/docking station, or on a real C64's cartridge port using its keyboard and joysticks
+  (c64-chameleon64 only; kawari-chameleon64 always runs on the C64).
 - **1541 DOS ROM in SDRAM** (frees 16 M9K blocks), with dedicated SDRAM slots and a sector splitter for the
   DeMiSTify SD protocol.
 - **Turbo 2x** (System menu): `Off` / `Software ($D030/31)` / `On`.
