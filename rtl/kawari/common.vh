@@ -331,6 +331,30 @@
 // Registers above this value are per-chip registers
 `define PER_CHIP_REG_START           8'h20
 
+// 6502 co-processor control/status (WITH_CPU_COPROC), volatile, never persisted
+`define EXT_REG_CPU_START_LO         8'h20
+`define EXT_REG_CPU_START_HI         8'h21
+`define EXT_REG_CPU_CTRL             8'h22 // b0 RESET, b1 IRQ, b2 NMI, b3 HOLD
+`define EXT_REG_CPU_A                8'h23
+`define EXT_REG_CPU_X                8'h24
+`define EXT_REG_CPU_Y                8'h25
+`define EXT_REG_CPU_SP               8'h26
+`define EXT_REG_CPU_P                8'h27
+`define EXT_REG_CPU_PC_LO            8'h28
+`define EXT_REG_CPU_PC_HI            8'h29
+`define EXT_REG_CPU_STATUS           8'h2a
+`define EXT_REG_CPU_SPEED            8'h2b
+// 1.20 enhanced legacy multicolor mode: 8 palettes of 4 colour indices
+`define EXT_REG_EXTENDED_PALETTE_START  8'hd0
+`define EXT_REG_EXTENDED_PALETTE_END    8'hdf
+
+`ifdef WITH_CPU_COPROC
+`define CPU_COPROC_ENABLED 1
+`define HAS_COPROC_CAP 1'b1
+`else
+`define HAS_COPROC_CAP 1'b0
+`endif
+
 `define EXT_REG_BLANKING             8'h80 // since v.0xff
 `define EXT_REG_BURSTAMP             8'h81 // since v.0xff
 `define EXT_REG_VERSION_MAJOR        8'h83 // since v.0xff

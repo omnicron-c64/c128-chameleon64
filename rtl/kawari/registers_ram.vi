@@ -87,6 +87,9 @@ task read_ram(
             end
             /* verilator lint_on WIDTH */
 `endif
+            else if (ram_lo >= `EXT_REG_EXTENDED_PALETTE_START && ram_lo <= `EXT_REG_EXTENDED_PALETTE_END) begin
+                dbo <= extended_palettes[{ram_lo[3:0], 3'b000} +: 8];
+            end
             else begin
                 case (ram_lo)
                     `EXT_REG_CFG_VERSION:
@@ -195,7 +198,7 @@ task read_ram(
                         dbo[`CAP_HIRES_BIT] <= `HAS_HIRES_CAP;
                     end
                     `EXT_REG_CAP_HI:
-                        dbo <= 8'b0; // reserved for now
+                        dbo <= { 7'b0, `HAS_COPROC_CAP };
 `ifdef CONFIGURABLE_TIMING
                     `EXT_REG_TIMING_CHANGE:
                         dbo <= {7'b0, timing_change};
@@ -215,6 +218,20 @@ task read_ram(
                         dbo <= timing_v_sync;
                     8'hd7:
                         dbo <= timing_v_bporch;
+`endif
+`ifdef CPU_COPROC_ENABLED
+                    `EXT_REG_CPU_START_LO: dbo <= cpu_start_lo;
+                    `EXT_REG_CPU_START_HI: dbo <= cpu_start_hi;
+                    `EXT_REG_CPU_CTRL:     dbo <= {4'b0, cpu_hold, cpu_nmi, cpu_irq, cpu_reset};
+                    `EXT_REG_CPU_A:        dbo <= cpu_a;
+                    `EXT_REG_CPU_X:        dbo <= cpu_x;
+                    `EXT_REG_CPU_Y:        dbo <= cpu_y;
+                    `EXT_REG_CPU_SP:       dbo <= cpu_sp;
+                    `EXT_REG_CPU_P:        dbo <= cpu_p;
+                    `EXT_REG_CPU_PC_LO:    dbo <= cpu_pc[7:0];
+                    `EXT_REG_CPU_PC_HI:    dbo <= cpu_pc[15:8];
+                    `EXT_REG_CPU_STATUS:   dbo <= {5'b0, cpu_stalled, cpu_hold, ~cpu_reset};
+                    `EXT_REG_CPU_SPEED:    dbo <= {6'b0, cpu_speed};
 `endif
                     default: ;
                 endcase
@@ -316,6 +333,9 @@ task write_ram(
             end
             /* verilator lint_on WIDTH */
 `endif
+            else if (ram_lo >= `EXT_REG_EXTENDED_PALETTE_START && ram_lo <= `EXT_REG_EXTENDED_PALETTE_END) begin
+                extended_palettes[{ram_lo[3:0], 3'b000} +: 8] <= data;
+            end
             else begin
                 // When we poke certain config registers, we
                 // persist them according to persist_eeprom
@@ -477,6 +497,12 @@ task write_ram(
                         timing_v_bporch <= data;
                         persist_eeprom(do_persist, ram_lo, data);
                     end
+`endif
+`ifdef CPU_COPROC_ENABLED
+                    `EXT_REG_CPU_START_LO: cpu_start_lo <= data;
+                    `EXT_REG_CPU_START_HI: cpu_start_hi <= data;
+                    `EXT_REG_CPU_CTRL:     {cpu_hold, cpu_nmi, cpu_irq, cpu_reset} <= data[3:0];
+                    `EXT_REG_CPU_SPEED:    cpu_speed <= data[1:0];
 `endif
                     default: ;
                 endcase

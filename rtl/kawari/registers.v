@@ -148,6 +148,8 @@ module registers
 `endif
 
 `ifdef WITH_EXTENSIONS
+           output reg extra_regs_activated = 1'b0,
+           output reg [127:0] extended_palettes = 128'b0,
 
 `ifdef HAVE_FLASH
            output reg flash_s = 1'b1,
@@ -245,7 +247,6 @@ reg[7:0] magic_2;
 reg[7:0] magic_3;
 reg[7:0] magic_4;
 reg [1:0] extra_regs_activation_ctr;
-reg extra_regs_activated;
 reg [1:0] spi_reg_activation_ctr;
 reg spi_reg_activated;
 
@@ -300,6 +301,16 @@ reg [7:0] port_idx_1;
 reg [7:0] port_hi_2;
 reg [7:0] port_lo_2;
 reg [7:0] port_idx_2;
+
+`ifdef CPU_COPROC_ENABLED
+// 6502 co-processor control (overlay regs $20-$2B)
+reg [7:0]  cpu_start_lo = 8'h00, cpu_start_hi = 8'h00;
+reg        cpu_reset = 1'b1, cpu_hold = 1'b0, cpu_irq = 1'b0, cpu_nmi = 1'b0;
+reg [1:0]  cpu_speed = 2'b00;
+wire [7:0] cpu_a, cpu_x, cpu_y, cpu_sp, cpu_p;
+wire [15:0] cpu_pc;
+wire       cpu_stalled;
+`endif
 
 `ifdef WITH_RAM
 // Port A used for CPU access
@@ -495,6 +506,50 @@ wire        bd_on = !blit_done && blit_flags[3:0] != 4'd0;
 wire [15:0] bs_tgt = 16'd0, bd_tgt = 16'd0;
 wire        bs_on = 1'b0, bd_on = 1'b0;
 `endif
+wire        w_en;                   // a write enters the queue (below)
+wire [15:0] w_addr;
+wire [7:0]  w_data;
+`ifdef CPU_COPROC_ENABLED
+// 1.20 6502 co-processor: lowest priority on the port. Its reads (cache line
+// fills) are tag 6, offered after everything else, several in flight; each
+// comes back in order as data (cpu_rdone) or void (cpu_rvoid: dropped, or
+// its address was written meanwhile). Its writes go into the write queue
+// when the 6510 is not writing this clock and there is room to spare.
+wire [15:0] cpu_addr, cpu_waddr;
+wire [7:0]  cpu_wdata;
+wire        cpu_rreq, cpu_wreq;
+reg  [7:0]  cpu_rdata = 8'd0;
+reg  [2:0]  cpu_rlo = 3'd0;
+reg         cpu_rdone = 1'b0, cpu_wdone = 1'b0, cpu_racc = 1'b0;
+reg  [1:0]  cpu_rvoid = 2'd0;
+wire        cpu_stall = !video_ram_copy_done || !video_ram_fill_done || !dma_done
+`ifdef WITH_BLITTER
+                        || !blit_done
+`endif
+                        ;
+coproc_sdram coproc (
+    .clk(clk_dot4x), .rst(rst),
+    .start({cpu_start_hi, cpu_start_lo}), .reset(cpu_reset), .hold(cpu_hold),
+    .irq(cpu_irq), .nmi(cpu_nmi), .speed(cpu_speed), .stall(cpu_stall),
+    .rreq(cpu_rreq), .raddr(cpu_addr), .racc(cpu_racc),
+    .rdone(cpu_rdone), .rlo(cpu_rlo), .rdata(cpu_rdata), .rvoid(cpu_rvoid),
+    .wreq(cpu_wreq), .waddr(cpu_waddr), .wdata(cpu_wdata), .wdone(cpu_wdone),
+    // the 6510's and the engines' writes invalidate cached copies
+    .ext_we(video_ram_wr_a), .ext_addr(video_ram_addr_a),
+    .a(cpu_a), .x(cpu_x), .y(cpu_y), .sp(cpu_sp), .p(cpu_p), .pc(cpu_pc),
+    .stalled(cpu_stalled));
+// a CPU write is taken this clock (rreq/wreq stay up one clock after done)
+wire cpu_wr_go = cpu_wreq && !cpu_wdone && !video_ram_wr_a && wq_n < 4'd6;
+wire cpu_rd_go = cpu_rreq && !cpu_racc;   // racc: raddr moves on next clock
+`else
+wire cpu_wr_go = 1'b0, cpu_rd_go = 1'b0;
+wire [15:0] cpu_addr = 16'd0, cpu_waddr = 16'd0;
+wire [7:0]  cpu_wdata = 8'd0;
+`endif
+// one write enters the queue this clock: the 6510's, or else the 6502's
+assign w_en   = video_ram_wr_a || cpu_wr_go;
+assign w_addr = video_ram_wr_a ? video_ram_addr_a : cpu_waddr;
+assign w_data = video_ram_wr_a ? video_ram_data_in_a : cpu_wdata;
 // accesses taken by the slot arbiter, result not back yet (oldest in 0)
 reg [1:0]  if_n = 2'd0;
 reg        if_we0 = 1'b0, if_we1 = 1'b0, if_pr0 = 1'b0, if_pr1 = 1'b0;
@@ -504,8 +559,8 @@ reg        if_dc0 = 1'b0, if_dc1 = 1'b0;   // read: its address was written sinc
 reg [1:0]  if_skip = 2'd0;          // results to ignore after a drop
 reg        off_dc = 1'b0;           // the offered read's address was written
 reg        off_pr = 1'b0;           // the offered write is a pair
-reg  [5:1] rd_pend = 5'd0;          // a read of this tag is offered or in flight
-reg  [5:1] rd_done = 5'd0;          // its result is stored this clock: pending one more
+reg  [6:1] rd_pend = 6'd0;          // a read of this tag is offered or in flight
+reg  [6:1] rd_done = 6'd0;         // its result is stored this clock: pending one more
 assign vram_pa_pair = off_pr;
 assign video_ram_data_out_a = ec_data;
 wire [15:0] eff1 = {port_hi_1, port_lo_1} + {8'd0, port_idx_1};
@@ -538,12 +593,19 @@ always @(posedge clk_dot4x) begin : vram_port
     reg [1:0] fn;
     reg [2:0] ip;
     reg       drop;
-    reg [5:1] pend, done;
+    reg [6:1] pend, done;
     reg       we0, we1, pr0, pr1, dc0, dc1, odc;
     reg [2:0] tg0, tg1;
     reg [15:0] ad0, ad1;
+    reg [1:0] v6;                       // co-processor reads void this clock
     qn = wq_n; un = wq_un; fn = if_n; ip = wq_is; drop = 1'b0;
-    pend = rd_pend & ~rd_done; done = 5'd0;
+    pend = rd_pend & ~rd_done; done = 6'd0;
+    v6 = 2'd0;
+`ifdef CPU_COPROC_ENABLED
+    cpu_rdone <= 1'b0;
+    cpu_racc  <= 1'b0;
+    cpu_wdone <= cpu_wr_go;
+`endif
     we0 = if_we0; we1 = if_we1; pr0 = if_pr0; pr1 = if_pr1; dc0 = if_dc0; dc1 = if_dc1;
     tg0 = if_tag0; tg1 = if_tag1; ad0 = if_ad0; ad1 = if_ad1; odc = off_dc;
 
@@ -552,6 +614,9 @@ always @(posedge clk_dot4x) begin : vram_port
         // a read's copy register is written at the end of this clock: keep its
         // tag pending until then, or the offer below would read it again
         if (!we0) done[tg0] = 1'b1;
+        // a co-processor read without data
+        if (!we0 && tg0 == 3'd6 && (if_skip != 2'd0 || !vram_pa_ok || dc0 || (w_en && w_addr == ad0)))
+            v6 = v6 + 2'd1;
         if (if_skip != 2'd0) begin
             if_skip <= if_skip - 2'd1;          // void (behind a drop)
         end else if (!vram_pa_ok) begin
@@ -563,17 +628,21 @@ always @(posedge clk_dot4x) begin : vram_port
             if (vram_pa_req) begin              // withdraw the offer
                 vram_pa_req <= 1'b0;
                 if (!vram_pa_we) pend[pa_tag] = 1'b0;
+                if (!vram_pa_we && pa_tag == 3'd6) v6 = v6 + 2'd1;
             end
         end else if (we0) begin
             wq_rd <= wq_rd + (pr0 ? 3'd2 : 3'd1);
             qn = qn - (pr0 ? 4'd2 : 4'd1);
-        end else if (!dc0 && !(video_ram_wr_a && video_ram_addr_a == ad0)) begin
+        end else if (!dc0 && !(w_en && w_addr == ad0)) begin
             case (tg0)
             3'd1: begin ec_addr <= ad0; ec_data <= vram_pa_q; ec_valid <= 1'b1; end
             3'd2: begin p1_addr <= ad0; p1_data <= vram_pa_q; p1_valid <= 1'b1; end
             3'd3: begin p2_addr <= ad0; p2_data <= vram_pa_q; p2_valid <= 1'b1; end
             3'd4: begin bs_addr <= ad0; bs_data <= vram_pa_q; bs_valid <= 1'b1; end
             3'd5: begin bd_addr <= ad0; bd_data <= vram_pa_q; bd_valid <= 1'b1; end
+`ifdef CPU_COPROC_ENABLED
+            3'd6: begin cpu_rdata <= vram_pa_q; cpu_rlo <= ad0[2:0]; cpu_rdone <= 1'b1; end
+`endif
             default: ;
             endcase
         end
@@ -592,24 +661,27 @@ always @(posedge clk_dot4x) begin : vram_port
         end
     end
     // a new write: queue it and update the copies and the reads under way
-    if (video_ram_wr_a) begin
+    if (w_en) begin
         if (wq_n != 4'd8) begin
-            wq_a[wq_wr] <= video_ram_addr_a;
-            wq_d[wq_wr] <= video_ram_data_in_a;
+            wq_a[wq_wr] <= w_addr;
+            wq_d[wq_wr] <= w_data;
             wq_wr <= wq_wr + 3'd1;
             qn = qn + 4'd1;
             un = un + 4'd1;
         end
-        ec_addr <= video_ram_addr_a;
-        ec_data <= video_ram_data_in_a;
-        ec_valid <= 1'b1;
-        if (p1_addr == video_ram_addr_a) p1_data <= video_ram_data_in_a;
-        if (p2_addr == video_ram_addr_a) p2_data <= video_ram_data_in_a;
-        if (bs_addr == video_ram_addr_a) bs_data <= video_ram_data_in_a;
-        if (bd_addr == video_ram_addr_a) bd_data <= video_ram_data_in_a;
-        if (fn != 2'd0 && ad0 == video_ram_addr_a) dc0 = 1'b1;
-        if (fn == 2'd2 && ad1 == video_ram_addr_a) dc1 = 1'b1;
-        if (vram_pa_addr == video_ram_addr_a) odc = 1'b1;
+        if (video_ram_wr_a) begin
+            // the engines' copy follows the 6510's write address
+            ec_addr <= video_ram_addr_a;
+            ec_data <= video_ram_data_in_a;
+            ec_valid <= 1'b1;
+        end else if (ec_addr == w_addr) ec_data <= w_data;
+        if (p1_addr == w_addr) p1_data <= w_data;
+        if (p2_addr == w_addr) p2_data <= w_data;
+        if (bs_addr == w_addr) bs_data <= w_data;
+        if (bd_addr == w_addr) bd_data <= w_data;
+        if (fn != 2'd0 && ad0 == w_addr) dc0 = 1'b1;
+        if (fn == 2'd2 && ad1 == w_addr) dc1 = 1'b1;
+        if (vram_pa_addr == w_addr) odc = 1'b1;
     end
     // offer the next access: queued writes first, then reads (only with every
     // write issued, so that the SDRAM returns data that includes them)
@@ -619,7 +691,7 @@ always @(posedge clk_dot4x) begin : vram_port
             vram_pa_addr <= wq_a[wq_is]; vram_pa_din <= wq_d[wq_is];
             vram_pa_din2 <= wq_d[wq_is1];
             off_pr <= wq_pairable;
-        end else if (!video_ram_wr_a) begin
+        end else if (!w_en) begin
             odc = 1'b0;
             off_pr <= 1'b0;
             if (!pend[2] && !(p1_valid && p1_addr == eff1)) begin
@@ -637,9 +709,18 @@ always @(posedge clk_dot4x) begin : vram_port
             end else if (!pend[5] && bd_on && !(bd_valid && bd_addr == bd_tgt)) begin
                 vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd5;
                 vram_pa_addr <= bd_tgt; pend[5] = 1'b1;
+            end else if (cpu_rd_go) begin
+                vram_pa_req <= 1'b1; vram_pa_we <= 1'b0; pa_tag <= 3'd6;
+                vram_pa_addr <= cpu_addr;
+`ifdef CPU_COPROC_ENABLED
+                cpu_racc <= 1'b1;
+`endif
             end
         end
     end
+`ifdef CPU_COPROC_ENABLED
+    cpu_rvoid <= v6;
+`endif
     wq_n <= qn; wq_un <= un; wq_is <= ip; if_n <= fn; rd_pend <= pend; rd_done <= done; off_dc <= odc;
     if_we0 <= we0; if_we1 <= we1; if_pr0 <= pr0; if_pr1 <= pr1; if_dc0 <= dc0; if_dc1 <= dc1;
     if_tag0 <= tg0; if_tag1 <= tg1; if_ad0 <= ad0; if_ad1 <= ad1;
@@ -797,6 +878,15 @@ begin
     handle_persist(rst_req);  // Chameleon: as icepi registers_scaled.v (no EEPROM: rst would hold itself)
 
     if (rst) begin
+`ifdef CPU_COPROC_ENABLED
+        cpu_start_lo <= 8'h00;
+        cpu_start_hi <= 8'h00;
+        cpu_reset    <= 1'b1;
+        cpu_hold     <= 1'b0;
+        cpu_irq      <= 1'b0;
+        cpu_nmi      <= 1'b0;
+        cpu_speed    <= 2'b00;
+`endif
 
 `ifdef TEST_PATTERN
         ec <= `LIGHT_BLUE;

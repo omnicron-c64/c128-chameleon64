@@ -1215,40 +1215,12 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	sid_ext_in_l <= (not sid_ver(0) and sid_digifix) & "00000000000000000"; -- digifix active for 6581 (sid_ver=0)
 	sid_ext_in_r <= (not sid_ver(1) and sid_digifix) & "00000000000000000"; -- digifix active for 6581 (sid_ver=0)
 
-	sid_new : sid_top_wrap
-	port map (
-		reset       => reset,
-		clk         => clk32,
-		ce_1m       => enableSid,
-
-		cs          => sid_sel_r & sid_sel_l,
-		we          => pulseWrRam and phi0_cpu,
-		addr        => std_logic_vector(busAddr(4 downto 0)),
-		data_in     => std_logic_vector(busDo),
-		data_out    => sid_do_new,
-
-		pot_x_l     => pot_x,
-		pot_y_l     => pot_y,
-		ext_in_l    => sid_ext_in_l,
-		audio_l     => audio_new_l,
-
-		pot_x_r     => pot_x,
-		pot_y_r     => pot_y,
-		ext_in_r    => sid_ext_in_r,
-		audio_r     => audio_new_r,
-
-		filter_en   => sid_filter,
-		mode        => sid_ver,
-		cfg         => sid_cfg,
-
-		fc_offset_l => sid_fc_off_l,
-		fc_offset_r => sid_fc_off_r,
-
-		ld_clk      => sid_ld_clk,
-		ld_addr     => sid_ld_addr,
-		ld_data     => sid_ld_data,
-		ld_wr       => sid_ld_wr
-	);
+	-- No FPGA SID: every $D400-$D7FF access goes to the C64's own SID over the
+	-- cartridge bus (ext_bus), so the emulated SID was only a muted copy. Removed
+	-- to make room for the Kawari co-processor.
+	sid_do_new  <= (others => '1');
+	audio_new_l <= (others => '0');
+	audio_new_r <= (others => '0');
 
 -- -----------------------------------------------------------------------
 -- CIAs
