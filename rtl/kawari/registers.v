@@ -1984,10 +1984,14 @@ begin
                     || video_ram_r2 || video_ram_aw
 `endif
 `ifdef CONFIGURABLE_RGB
-                    || color_regs_r2 || color_regs_aw
+                    // _pre_wr_a: a write completing in this clock (its
+                    // _aw <= 1 is overridden by the clear above)
+                    || color_regs_r2 || color_regs_aw || color_regs_pre_wr_a
 `endif
 `ifdef CONFIGURABLE_LUMAS
-                    || luma_regs_r2 || luma_regs_aw
+                    // _pre_wr_a: a write completing in this clock (its
+                    // _aw <= 1 is overridden by the clear above)
+                    || luma_regs_r2 || luma_regs_aw || luma_regs_pre_wr_a
 `endif
                ) begin
                 // Handle auto increment /decrement after port access
