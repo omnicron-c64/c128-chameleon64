@@ -342,6 +342,11 @@ reg [7:0] blit_dst_stride;
 reg [7:0] blit_flags;
 
 reg blit_done = 1'b1;
+// The CPU wrote VIDEO_MEM_2_HI while the blit ran: keep that value when the
+// blit ends instead of clearing it. The demo's last frame starts a blit
+// without waiting and then points port 2 at its saved palette; with a slower
+// blit than the block RAM Kawari, the done signal used to move the pointer.
+reg blit_hi2_cpu = 1'b0;
 reg [15:0] blit_src_cur;
 reg [15:0] blit_dst_cur;
 reg [7:0] blit_d; // dest mem byte
@@ -1702,6 +1707,7 @@ begin
                                         blit_dst_x <= port_lo_1[1:0];
                                         blit_dst_stride <= port_hi_2;
                                         blit_done <= 0;
+                                        blit_hi2_cpu <= 1'b0;
                                         blit_state <= 0;
                                         blit_init <= 1;
 `endif // WITH_BLITTER
@@ -1723,8 +1729,12 @@ begin
                                         .do_persist(flag_persist));
                                 end
                             end
-                            `VIDEO_MEM_2_HI:
+                            `VIDEO_MEM_2_HI: begin
                                 port_hi_2 <= dbi[7:0];
+`ifdef WITH_BLITTER
+                                if (!blit_done) blit_hi2_cpu <= 1'b1;
+`endif
+                            end
                             `VIDEO_MEM_2_LO:
                                 port_lo_2 <= dbi[7:0];
                             `VIDEO_MEM_2_VAL:
@@ -2319,7 +2329,8 @@ $display("blit next src line");
                       if (blit_line == blit_height) begin
                          idma <= `TRUE;
                          blit_done <= 1'b1;
-                         port_hi_2 <= 0; // signal done
+                         if (!blit_hi2_cpu)
+                            port_hi_2 <= 0; // signal done
                       end
                    end
                 end
