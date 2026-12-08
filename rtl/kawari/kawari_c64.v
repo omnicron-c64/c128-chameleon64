@@ -50,7 +50,7 @@ module kawari_c64(
 
     output reg        locked,
     output reg  [6:0] relocks,
-`ifdef VRAM_SDRAM
+    // (ports kept without VRAM_SDRAM: tied off at the end, C128 build)
     // video RAM in SDRAM: the second access of each slot (sdram.v B port).
     // vram_req/we/din are valid for the whole slot, vram_addr from tick 2 of
     // it; vram_ok from tick 3; vram_q from tick 5 (= tick 1 of the next slot)
@@ -63,7 +63,6 @@ module kawari_c64(
     input       [7:0] vram_q,
     input             vram_ok,
     output            vram_ref_inhibit,  // no SDRAM refresh in this phi
-`endif
     output     [31:0] dbg
 );
 
@@ -293,6 +292,13 @@ assign vram_req  = disp_req | sel_pa;
 assign vram_we   = sel_pa & pa_we_r;
 assign vram_pair = sel_pa & pa_pair_r;
 assign vram_addr = sel_pa ? pa_addr_r : disp_addr;
+`else
+// C128 build: no Kawari video RAM, the B accesses belong to the VDC alone
+assign vram_req = 1'b0;
+assign vram_we = 1'b0;
+assign vram_pair = 1'b0;
+assign vram_addr = 16'd0;
+assign vram_ref_inhibit = 1'b0;
 `endif
 
 // debug: what the Kawari sees on the tick a register write commits

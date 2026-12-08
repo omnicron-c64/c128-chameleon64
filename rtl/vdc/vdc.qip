@@ -1,0 +1,9 @@
+# VDC 8563/8568 (C128_MiSTer vdc856x by Erik Scheffers, optimised: row buffers in
+# M9K, no divider) with video RAM on the sdram.v B port. Test build only.
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_top.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_signals.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_signals_h.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_signals_v.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_ramiface.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_video.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) vdc_c64.sv]

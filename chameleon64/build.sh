@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the cartridge-bus C64 core (branch kawari-cart) on the Quartus box.
-cd /root/chameleon/c64cart/chameleon64
+cd /root/chameleon/c64cart-c128/chameleon64
 export QUARTUS_64BIT=1
 Q=/root/altera/13.1/quartus/bin
 start=$(date +%s)

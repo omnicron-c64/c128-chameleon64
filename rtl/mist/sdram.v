@@ -66,14 +66,15 @@ module sdram (
 	input       [7:0] b_din2,
 	output reg  [7:0] b_dout,     // read data, valid from clock 1 of the next slot
 	output reg        b_ok,       // the B access of this slot was carried out
-	output reg  [7:0] b_misalign  // count of accesses that started off clock 0
+	output reg  [7:0] b_misalign, // count of accesses that started off clock 0
+	input             b_sel       // VDC test build: 1 = the VDC's 64K (word address 0x610000)
 );
 
 reg [15:0] sd_data_o = 16'hzzzz;
 assign sd_data = sd_data_o;
 
 localparam [7:0] VRAM_BASE = 8'h60;  // word address 0x600000: bank 3
-wire [23:0] b_full = { VRAM_BASE, b_addr };
+wire [23:0] b_full = { VRAM_BASE[7:1], b_sel, b_addr };
 
 // no burst configured
 localparam RASCAS_DELAY   = 3'd2;   // tRCD>=20ns -> 2 cycles@64MHz

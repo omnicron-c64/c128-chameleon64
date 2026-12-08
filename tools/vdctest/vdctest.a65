@@ -1,0 +1,357 @@
+; VDC test for the Chameleon cartridge core test build (VDC at $D600/$D601).
+; Assemble - xa -o vdctest.bin vdctest.a65   (raw, load at $C000, SYS 49152)
+;
+; 1. VDC registers as the C128 KERNAL sets them (PAL, 80x25, attributes on,
+;    font at $2000, 64K RAM)
+; 2. font - the C64 character ROM (both sets, 512 chars) at $2000, 16 bytes/char
+; 3. screen $0000 - rows of screen codes 0..255 running on; row 0 a title
+;    attributes $0800 - colour = column & 15, per-row flags (alt set, reverse,
+;    underline, blink) from rowflags
+; 4. block FILL - row 24 = $51 (ball) in colour 13 (light green... C128 13)
+;    block COPY - row 0 -> row 22 (screen and attributes)
+; 5. read back - font (8K), the filled row, the copied row
+; Results at $C800 - +0/1 font errors, +2 fill errors, +3 copy errors,
+;                   +4 status register value at the end, +15 = $AA when done.
+
+VDCA   = $d600
+VDCD   = $d601
+RES    = $c800
+BUF    = $4000          ; char ROM copy (4K)
+PTR    = $fb            ; zero page pointer
+CNT    = $fd            ; 16-bit counter
+
+        *= $c000
+
+start   lda #0
+        ldx #15
+clr     sta RES,x
+        dex
+        bpl clr
+
+; ---- 1. registers
+        ldy #0
+regs    ldx regtab,y
+        cpx #$ff
+        beq regsdone
+        lda regtab+1,y
+        jsr wreg
+        iny
+        iny
+        bne regs
+regsdone
+
+; ---- 2. font - char ROM -> BUF (I/O off while copying), then BUF -> $2000
+        sei
+        lda $01
+        pha
+        lda #$33
+        sta $01
+        ldx #0
+crom    lda $d000,x
+        sta BUF,x
+        lda $d100,x
+        sta BUF+$100,x
+        lda $d200,x
+        sta BUF+$200,x
+        lda $d300,x
+        sta BUF+$300,x
+        lda $d400,x
+        sta BUF+$400,x
+        lda $d500,x
+        sta BUF+$500,x
+        lda $d600,x
+        sta BUF+$600,x
+        lda $d700,x
+        sta BUF+$700,x
+        lda $d800,x
+        sta BUF+$800,x
+        lda $d900,x
+        sta BUF+$900,x
+        lda $da00,x
+        sta BUF+$a00,x
+        lda $db00,x
+        sta BUF+$b00,x
+        lda $dc00,x
+        sta BUF+$c00,x
+        lda $dd00,x
+        sta BUF+$d00,x
+        lda $de00,x
+        sta BUF+$e00,x
+        lda $df00,x
+        sta BUF+$f00,x
+        inx
+        bne crom
+        pla
+        sta $01
+        cli
+
+        lda #$20
+        ldy #$00
+        jsr setua
+        jsr selda
+        lda #<BUF
+        sta PTR
+        lda #>BUF
+        sta PTR+1
+        ldx #0                  ; 512 chars
+fchar   ldy #0
+fline   lda (PTR),y
+        jsr wda
+        iny
+        cpy #8
+        bne fline
+        lda #0
+fpad    jsr wda
+        iny
+        cpy #16
+        bne fpad
+        clc
+        lda PTR
+        adc #8
+        sta PTR
+        bcc fnext
+        inc PTR+1
+fnext   lda PTR+1
+        cmp #>(BUF+$1000)
+        bne fchar
+
+; ---- 3. screen and attributes
+        lda #$00
+        ldy #$00
+        jsr setua
+        jsr selda
+        lda #<2000
+        sta CNT
+        lda #>2000
+        sta CNT+1
+        ldx #0
+scr     txa
+        jsr wda
+        inx
+        jsr dec16
+        bne scr
+
+        lda #$08
+        ldy #$00
+        jsr setua
+        jsr selda
+        ldy #0                  ; row
+arow    ldx #0                  ; column
+acol    txa
+        and #$0f
+        ora rowflags,y
+        jsr wda
+        inx
+        cpx #80
+        bne acol
+        iny
+        cpy #25
+        bne arow
+
+        ; title on row 0 (screen codes), white
+        lda #$00
+        ldy #$00
+        jsr setua
+        jsr selda
+        ldx #0
+tit     lda title,x
+        jsr wda
+        inx
+        cpx #80
+        bne tit
+        lda #$08
+        ldy #$00
+        jsr setua
+        jsr selda
+        ldx #0
+tita    lda #$0f
+        jsr wda
+        inx
+        cpx #80
+        bne tita
+
+; ---- 4. block fill (row 24) and copy (row 0 -> row 22)
+        ldx #24                 ; fill mode (copy bit off), blink rate 1/30
+        lda #$20
+        jsr wreg
+        lda #$07                ; UA = $0780 (row 24)
+        ldy #$80
+        jsr setua
+        ldx #31
+        lda #$51                ; first byte by a data write
+        jsr wreg
+        ldx #30
+        lda #79                 ; then 79 more by FILL
+        jsr wreg
+        lda #$0f                ; attributes of row 24
+        ldy #$80
+        jsr setua
+        ldx #31
+        lda #$0d
+        jsr wreg
+        ldx #30
+        lda #79
+        jsr wreg
+
+        ldx #24                 ; copy mode
+        lda #$a0
+        jsr wreg
+        ldx #32                 ; BA = $0000
+        lda #$00
+        jsr wreg
+        ldx #33
+        lda #$00
+        jsr wreg
+        lda #$06                ; UA = $06E0 (row 22)
+        ldy #$e0
+        jsr setua
+        ldx #30
+        lda #80
+        jsr wreg
+        ldx #32                 ; attributes - $0800 -> $0EE0
+        lda #$08
+        jsr wreg
+        ldx #33
+        lda #$00
+        jsr wreg
+        lda #$0e
+        ldy #$e0
+        jsr setua
+        ldx #30
+        lda #80
+        jsr wreg
+        ldx #24                 ; back to fill mode
+        lda #$20
+        jsr wreg
+
+; ---- 5. read back
+        ; font - 512 x (8 bytes ROM + 8 zero)
+        lda #$20
+        ldy #$00
+        jsr setua
+        jsr selda
+        lda #<BUF
+        sta PTR
+        lda #>BUF
+        sta PTR+1
+vchar   ldy #0
+vline   jsr rda
+        cmp (PTR),y
+        beq vok
+        jsr ferr
+vok     iny
+        cpy #8
+        bne vline
+vpad    jsr rda
+        cmp #0
+        beq vpok
+        jsr ferr
+vpok    iny
+        cpy #16
+        bne vpad
+        clc
+        lda PTR
+        adc #8
+        sta PTR
+        bcc vnext
+        inc PTR+1
+vnext   lda PTR+1
+        cmp #>(BUF+$1000)
+        bne vchar
+
+        ; filled row
+        lda #$07
+        ldy #$80
+        jsr setua
+        jsr selda
+        ldx #0
+vfill   jsr rda
+        cmp #$51
+        beq vf1
+        inc RES+2
+vf1     inx
+        cpx #80
+        bne vfill
+
+        ; copied row = title
+        lda #$06
+        ldy #$e0
+        jsr setua
+        jsr selda
+        ldx #0
+vcopy   jsr rda
+        cmp title,x
+        beq vc1
+        inc RES+3
+vc1     inx
+        cpx #80
+        bne vcopy
+
+        lda VDCA
+        sta RES+4
+        lda #$aa
+        sta RES+15
+        rts
+
+; ---- helpers
+ferr    inc RES
+        bne fe1
+        inc RES+1
+fe1     rts
+
+; write A to register X
+wreg    stx VDCA
+w1      bit VDCA
+        bpl w1
+        sta VDCD
+        rts
+
+; UA = A (high) / Y (low)
+setua   ldx #18
+        jsr wreg
+        tya
+        ldx #19
+        jmp wreg
+
+; select the data register (R31)
+selda   ldx #31
+        stx VDCA
+        rts
+
+; write A to the data register (selected), keeping X/Y
+wda     bit VDCA
+        bpl wda
+        sta VDCD
+        rts
+
+; read the data register (selected)
+rda     bit VDCA
+        bpl rda
+        lda VDCD
+        rts
+
+dec16   lda CNT
+        bne d1
+        dec CNT+1
+d1      dec CNT
+        lda CNT
+        ora CNT+1
+        rts
+
+; register, value pairs (C128 KERNAL 80-column setup, PAL), $FF ends
+regtab  .byt 0,127, 1,80, 2,102, 3,$49, 4,39, 5,0, 6,25, 7,32, 8,0, 9,7
+        .byt 10,$20, 11,7, 12,0, 13,0, 14,0, 15,0, 20,$08, 21,$00
+        .byt 22,$78, 23,8, 24,$20, 25,$47, 26,$f0, 27,0, 28,$30, 29,7
+        .byt 34,125, 35,100, 36,5, $ff
+
+; attribute flags per row - bit 7 alternate set, 6 reverse, 5 underline, 4 blink
+rowflags .byt $00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+         .byt $80,$80,$80,$80,$80,$80,$40,$40,$20,$20
+         .byt $10,$10,$00,$00,$00
+
+title   ; "CHAMELEON 64 - VDC 8568 TEST - 80 COLUMNS FROM THE CARTRIDGE CORE" as screen codes
+        .byt $20,$03,$08,$01,$0d,$05,$0c,$05,$0f,$0e,$20,$36,$34,$20,$2d,$20
+        .byt $16,$04,$03,$20,$38,$35,$36,$38,$20,$14,$05,$13,$14,$20,$2d,$20
+        .byt $38,$30,$20,$03,$0f,$0c,$15,$0d,$0e,$13,$20,$06,$12,$0f,$0d,$20
+        .byt $14,$08,$05,$20,$03,$01,$12,$14,$12,$09,$04,$07,$05,$20,$03,$0f
+        .byt $12,$05,$20,$20,$20,$20,$20,$20,$20,$20,$20,$20,$20,$20,$20,$20

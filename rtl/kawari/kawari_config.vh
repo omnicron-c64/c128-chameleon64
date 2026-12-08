@@ -27,22 +27,22 @@
 // Kawari extensions: extra registers, 4K video RAM (block RAM), hires modes
 // (80 column text etc.) and a programmable palette. The hires/palette output goes
 // through the core's own video path (nat_* ports), not the Kawari's RGB/DVI modules.
-`define WITH_EXTENSIONS 1
-`define WITH_RAM 1
+// C128 off: define WITH_EXTENSIONS 1
+// C128 off: define WITH_RAM 1
 // 64K video RAM, as on a real Kawari. 64K does not fit in block RAM, so it is in
 // SDRAM (bank 3), reached through the second access of each SDRAM slot (sdram.v,
 // hires_fetch_sdram.v, registers.v VRAM_SDRAM part, scheduler in kawari_c64.v).
-`define WITH_64K 1
-`define VRAM_SDRAM 1
-`define HIRES_MODES 1
+// C128 off: define WITH_64K 1
+// C128 off: define VRAM_SDRAM 1
+// C128 off: define HIRES_MODES 1
 // hardware blitter (registers.v; waits for the SDRAM video RAM via blit_hold)
-`define WITH_BLITTER 1
+// C128 off: define WITH_BLITTER 1
 // 1.20 6502 co-processor (overlay regs $20-$2B), runs from the SDRAM video RAM
-`define WITH_CPU_COPROC 1
-`define HIRES_RESET 1
-`define CONFIGURABLE_RGB 1
+// C128 off: define WITH_CPU_COPROC 1
+// C128 off: define HIRES_RESET 1
+// C128 off: define CONFIGURABLE_RGB 1
 // multiply/divide registers ($D02F-$D033)
-`define WITH_MATH 1
+// C128 off: define WITH_MATH 1
 // identity reported in the extension registers: "CHAM". The Kawari utilities take a
 // 4-character name with no suffix as a known board (the original "MAIN" layout).
 // Version 1.20: 1.19 sources plus the 1.20 6502 co-processor (WITH_CPU_COPROC).

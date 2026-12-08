@@ -56,13 +56,20 @@ entity fpga64_sid_iec is
 		vram_ok     : in  std_logic := '0';
 		vram_ref_inh : out std_logic;  -- no SDRAM refresh in this phi
 		vram_slot0  : out std_logic;   -- first tick of every 4-tick SDRAM slot
+		vram_sel    : out std_logic;   -- this B access is the VDC's (its own 64K)
+		vdc_on      : in  std_logic := '0';  -- C128 build: the VDC (80 columns) on the video output
+		dbgVdc      : out std_logic_vector(31 downto 0);
+		-- C128: 40/80 key (0 = down, 80 columns at reset), C64 mode at reset
+		d4080_n     : in  std_logic := '1';
+		c64mode     : in  std_logic := '0';
+		dbgMmu      : out unsigned(7 downto 0);  -- c128_n, iosel, cpuBank, rombank, 2 MHz, caps_n
 		tap_playstop_key : out std_logic;
 
 		-- external memory
-		ramAddr     : out unsigned(15 downto 0);
+		ramAddr     : out unsigned(17 downto 0);   -- C128: bank & address (128K)
 		ramDataIn   : in  unsigned(7 downto 0);
 		ramDataOut  : out unsigned(7 downto 0);
-		romAddr     : out unsigned(15 downto 0);
+		romAddr     : out unsigned(16 downto 0);   -- offset in C128.ROM
 
 		ramCE       : out std_logic;
 		ramWe       : out std_logic;
@@ -326,7 +333,41 @@ architecture rtl of fpga64_sid_iec is
 	signal systemWe: std_logic;
 	signal pulseWrRam: std_logic;
 	signal colorWe : std_logic;
-	signal systemAddr: unsigned(15 downto 0);
+	signal systemAddr: unsigned(17 downto 0);
+
+	-- C128: MMU 8722 and VIC-IIe extras
+	signal cs_mmuL: std_logic;
+	signal cs_mmuH: std_logic;
+	signal cs_vdc: std_logic;
+	signal colorA10: std_logic;
+	signal mmuDo: unsigned(7 downto 0);
+	signal c128_n: std_logic;
+	signal mmu_rombank: unsigned(1 downto 0);
+	signal mmu_iosel: std_logic;
+	signal mmu_tAddr: unsigned(15 downto 0);
+	signal cpuBank: unsigned(1 downto 0);
+	signal vicBank: unsigned(1 downto 0);
+	signal d02f: std_logic_vector(2 downto 0) := "111";  -- extra keyboard lines K0-K2
+	signal d030: std_logic_vector(1 downto 0) := "00";   -- bit 0: 2 MHz, bit 1: test
+	signal vicDataX: unsigned(7 downto 0);
+	signal xkeys: std_logic_vector(23 downto 0);
+	signal x_pb: std_logic_vector(7 downto 0);
+	signal caps_n: std_logic;
+	signal romA: unsigned(16 downto 0);
+	signal dma_active: std_logic;
+	-- C128 keys from the C64 keyboard (CTRL+C= combinations), 40/80 and CAPS toggles
+	signal cmb_keys: std_logic_vector(23 downto 0);
+	signal cmb_supp: std_logic_vector(7 downto 0);
+	signal cmb_snoop: std_logic;
+	signal t4080: std_logic;
+	signal tcaps: std_logic;
+	signal caps_all_n: std_logic;
+	signal d4080_all_n: std_logic;
+	-- VDC video only while it makes a sane frame (else the VIC, so the OSD stays visible)
+	signal vdc_vs_d: std_logic := '0';
+	signal vdc_fcnt: unsigned(20 downto 0) := (others => '0');
+	signal vdc_ok: std_logic := '0';
+	signal vdc_sel: std_logic;
 
 	signal cs_vic: std_logic;
 	signal cs_sid: std_logic;
@@ -541,6 +582,56 @@ architecture rtl of fpga64_sid_iec is
 	signal kaw_relocks : std_logic_vector(6 downto 0);
 	signal kaw_dbg     : std_logic_vector(31 downto 0);
 
+	-- VDC test build: VDC at $D600/$D601 (when vdc_on), video RAM on the B port
+	component vdc_c64
+		port (
+			clk       : in  std_logic;
+			reset     : in  std_logic;
+			ena       : in  std_logic;
+			tick      : in  std_logic_vector(4 downto 0);
+			cs        : in  std_logic;
+			rs        : in  std_logic;
+			we        : in  std_logic;
+			d         : in  std_logic_vector(7 downto 0);
+			bus_en    : in  std_logic;
+			q         : out std_logic_vector(7 downto 0);
+			kv_req    : in  std_logic;
+			kv_we     : in  std_logic;
+			kv_addr   : in  std_logic_vector(15 downto 0);
+			kv_din    : in  std_logic_vector(7 downto 0);
+			kv_pair   : in  std_logic;
+			kv_din2   : in  std_logic_vector(7 downto 0);
+			kv_hires  : in  std_logic;
+			kv_ok     : out std_logic;
+			vram_req  : out std_logic;
+			vram_we   : out std_logic;
+			vram_addr : out std_logic_vector(15 downto 0);
+			vram_din  : out std_logic_vector(7 downto 0);
+			vram_pair : out std_logic;
+			vram_din2 : out std_logic_vector(7 downto 0);
+			vram_sel  : out std_logic;
+			vram_ok   : in  std_logic;
+			vram_q    : in  std_logic_vector(7 downto 0);
+			hsync     : out std_logic;
+			vsync     : out std_logic;
+			hblank    : out std_logic;
+			vblank    : out std_logic;
+			r         : out std_logic_vector(7 downto 0);
+			g         : out std_logic_vector(7 downto 0);
+			b         : out std_logic_vector(7 downto 0);
+			dbg       : out std_logic_vector(31 downto 0)
+		);
+	end component;
+	signal kv_req, kv_we, kv_pair, kv_ok, kaw_hires : std_logic;
+	signal kv_addr     : std_logic_vector(15 downto 0);
+	signal kv_din      : std_logic_vector(7 downto 0);
+	signal kv_din2     : std_logic_vector(7 downto 0);
+	signal vdc_cs      : std_logic;
+	signal vdc_q       : std_logic_vector(7 downto 0);
+	signal vdc_hs, vdc_vs, vdc_hb, vdc_vb : std_logic;
+	signal vdc_r, vdc_g, vdc_b : std_logic_vector(7 downto 0);
+	signal vic_r, vic_g, vic_b : unsigned(7 downto 0);
+
 begin
 -- -----------------------------------------------------------------------
 -- Local signal to outside world
@@ -636,7 +727,8 @@ begin
 	-- I/O chips on the real bus: SID $D400-$D7FF, CIA 1 $DC00, CIA 2 $DD00, when I/O is
 	-- banked in. Reserved on tick 0 from the new CPU address, issued on tick 8 (see
 	-- CYCLE_IEC0 below); chameleon_io takes cs only in phi2 (MUX_BUS, ~tick 17).
-	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 10) = "01" or busAddr(11 downto 8) = X"C" or
+	-- C128 build: only $D4xx is the SID ($D5xx MMU, $D6xx VDC, $D7xx nothing, as on a C128)
+	ext_sel <= '1' when io_next = '1' and (busAddr(11 downto 8) = X"4" or busAddr(11 downto 8) = X"C" or
 	                                       busAddr(11 downto 8) = X"D") else '0';
 	-- Tick 0: CPU accesses (address valid from the latch). Tick 2: REU DMA accesses
 	-- (the REU puts a SID/CIA address out a cycle early and flags the access cycle
@@ -827,7 +919,7 @@ begin
 	-- CIA 1 ports also see the PS/2 keyboard (matrix against the mirrored columns)
 	cia1DoBus  <= X"FF" when ext_scan_s(1) = '1' and busAddr(3 downto 1) = "000" else
 	              ext_q and unsigned(cia1_pai) when busAddr(3 downto 0) = X"0" else
-	              ext_q and unsigned(cia1_pbi) when busAddr(3 downto 0) = X"1" else ext_q;
+	              (ext_q or unsigned(cmb_supp)) and unsigned(cia1_pbi) when busAddr(3 downto 0) = X"1" else ext_q;
 	cia2DoBus  <= (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
 	                 when busAddr(3 downto 0) = X"0" else ext_q;
 
@@ -874,7 +966,8 @@ begin
 
 	turbo_reg_en <= '1' when turbo_sel = "01" else '0';
 
-	turbo_en <= '1' when (turbo_sel = "10") or
+	-- C128: $D030 bit 0 = 2 MHz (the early turbo cycle: RAM/ROM run at 2 MHz, I/O stays 1 MHz)
+	turbo_en <= '1' when (turbo_sel = "10") or d030(0) = '1' or
 	                     (turbo_sel = "01" and turbo_switch(0) = '1') else
 	            '0';
 	turbo <= '1' when turbo_en_sync = '1' and turbo_dis = '0' else '0';
@@ -897,10 +990,13 @@ begin
 
 	turbo_ok <= '1' when dma_n = '1' and baLoc = '1' and aecLoc = '1' and iec_hold = 0 and
 	                     cs_color = '0' and cs_vic = '0' and cs_cia1 = '0' and cs_cia2 = '0' and
-	                     cs_sid = '0' and cs_ioE = '0' and cs_ioF = '0' else '0';
+	                     cs_sid = '0' and cs_ioE = '0' and cs_ioF = '0' and
+	                     cs_vdc = '0' and cs_mmuL = '0' else '0';
 	-- I/O visible at $Dxxx: Ultimax, or CHAREN=1 with LORAM/HIRAM not both 0
+	-- C128 mode: the MMU's I/O select ($FF00 bit 0 = 0)
 	io_next <= '1' when busAddr(15 downto 12) = X"D" and
-	                    ((exrom = '1' and game = '0') or (cpuIO(2) = '1' and cpuIO(1 downto 0) /= "00")) else '0';
+	                    ((c128_n = '0' and mmu_iosel = '0') or
+	                     (c128_n = '1' and ((exrom = '1' and game = '0') or (cpuIO(2) = '1' and cpuIO(1 downto 0) /= "00")))) else '0';
 	turbo_stall <= turbo_after and io_next;
 
 	process(clk32)
@@ -939,7 +1035,7 @@ begin
 					enableCpu <= '1';
 				end if;
 				turbo_en_sync <= turbo_en;
-				if dma_n = '0' or cs_color = '1' or cs_vic = '1' or cs_cia1 = '1' or cs_cia2 = '1' or cs_sid = '1' or cs_ioE = '1' or cs_ioF = '1' then
+				if dma_n = '0' or cs_color = '1' or cs_vic = '1' or cs_cia1 = '1' or cs_cia2 = '1' or cs_sid = '1' or cs_ioE = '1' or cs_ioF = '1' or cs_vdc = '1' or cs_mmuL = '1' then
 					turbo_dis <= '1'; -- stretch the CPU clock when a peripheral is selected
 				end if;
 			when CYCLE_CPUC =>
@@ -947,7 +1043,7 @@ begin
 			when CYCLE_CPUF =>
 				enableCia_p <= '1';
 			when CYCLE_IDLE1 =>
-				if dma_n = '0' or cs_color = '1' or cs_vic = '1' or cs_cia1 = '1' or cs_cia2 = '1' or cs_sid = '1' or cs_ioE = '1' or cs_ioF = '1' then
+				if dma_n = '0' or cs_color = '1' or cs_vic = '1' or cs_cia1 = '1' or cs_cia2 = '1' or cs_sid = '1' or cs_ioE = '1' or cs_ioF = '1' or cs_vdc = '1' or cs_mmuL = '1' then
 					turbo_dis <= '1'; -- stretch the CPU clock when a peripheral is selected
 				end if;
 			when others =>
@@ -956,10 +1052,32 @@ begin
 		end if;
 	end process;
 
-	hSync <= vicHSync;
-	vSync <= vicVSync;
-	hBlank <= vicHBlank;
-	vBlank <= vicVBlank;
+	-- the VDC is shown only while its vsync comes every 8-33 ms (30-120 Hz): after a
+	-- reset it has no sync until the KERNAL programs it, and the OSD needs a picture
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			vdc_vs_d <= vdc_vs;
+			if vdc_vs = '1' and vdc_vs_d = '0' then
+				if vdc_fcnt(20 downto 18) /= "000" then
+					vdc_ok <= '1';
+				else
+					vdc_ok <= '0';
+				end if;
+				vdc_fcnt <= (others => '0');
+			elsif vdc_fcnt = (vdc_fcnt'range => '1') then
+				vdc_ok <= '0';
+			else
+				vdc_fcnt <= vdc_fcnt + 1;
+			end if;
+		end if;
+	end process;
+	-- C64 mode (GO64 or C= at reset) always shows the VIC, as on a real C128 with one monitor
+	vdc_sel <= (vdc_on xor t4080) and vdc_ok and not c128_n;
+	hSync  <= vdc_hs when vdc_sel = '1' else vicHSync;
+	vSync  <= vdc_vs when vdc_sel = '1' else vicVSync;
+	hBlank <= vdc_hb when vdc_sel = '1' else vicHBlank;
+	vBlank <= vdc_vb when vdc_sel = '1' else vicVBlank;
 
 	c64colors: entity work.fpga64_rgbcolor
 		port map (
@@ -974,21 +1092,25 @@ begin
 			b => pal_b
 		);
 	-- menu palette, or the Kawari's palette once a program has written it (6:6:6)
-	r <= unsigned(std_logic_vector'(kaw_rgb(17 downto 12) & kaw_rgb(17 downto 16))) when kaw_kpal = '1' else pal_r;
-	g <= unsigned(std_logic_vector'(kaw_rgb(11 downto 6)  & kaw_rgb(11 downto 10))) when kaw_kpal = '1' else pal_g;
-	b <= unsigned(std_logic_vector'(kaw_rgb(5 downto 0)   & kaw_rgb(5 downto 4)))   when kaw_kpal = '1' else pal_b;
+	vic_r <= unsigned(std_logic_vector'(kaw_rgb(17 downto 12) & kaw_rgb(17 downto 16))) when kaw_kpal = '1' else pal_r;
+	vic_g <= unsigned(std_logic_vector'(kaw_rgb(11 downto 6)  & kaw_rgb(11 downto 10))) when kaw_kpal = '1' else pal_g;
+	vic_b <= unsigned(std_logic_vector'(kaw_rgb(5 downto 0)   & kaw_rgb(5 downto 4)))   when kaw_kpal = '1' else pal_b;
+	r <= unsigned(vdc_r) when vdc_sel = '1' else vic_r;
+	g <= unsigned(vdc_g) when vdc_sel = '1' else vic_g;
+	b <= unsigned(vdc_b) when vdc_sel = '1' else vic_b;
 -- -----------------------------------------------------------------------
 -- Color RAM
 -- -----------------------------------------------------------------------
+	-- C128: 2K colour RAM, the 1K half picked by the 8502 port (bit 0 CPU, bit 1 VIC)
 	colorram: entity work.gen_ram
 		generic map (
 			dWidth => 4,
-			aWidth => 10
+			aWidth => 11
 		)
 		port map (
 			clk => clk32,
 			we => colorWe,
-			addr => systemAddr(9 downto 0),
+			addr => colorA10 & systemAddr(9 downto 0),
 			d => busDo(3 downto 0),
 			q => colorQ
 		);
@@ -1011,14 +1133,57 @@ begin
 	busAddr <= cpuAddr when dma_n = '1' else addr_i;
 	busDo <= cpuDo when dma_n = '1' else din;
 
+	-- C128 MMU 8722 (C128 MiSTer, Erik Scheffers). No Z80 in this build: it starts in
+	-- 8502 mode (cpumode '1'), and the 8502 KERNAL initialises it at $E000.
+	dma_active <= not dma_n;
+	mmu: entity work.mmu8722
+	port map (
+		sys256k => '0',
+		osmode  => c64mode,
+		cpumode => '1',
+		clk     => clk32,
+		reset   => reset,
+		enable  => enableCpu,
+		cs_io   => cs_mmuL,
+		cs_lr   => cs_mmuH,
+		we      => busWe,
+		addr    => busAddr,
+		di      => busDo,
+		do      => mmuDo,
+		d4080i  => d4080_all_n,
+		d4080o  => open,
+		exromi  => exrom,
+		exromo  => open,
+		gamei   => game,
+		gameo   => open,
+		fsdiri  => '1',
+		fsdiro  => open,
+		c128_n  => c128_n,
+		z80_n   => open,
+		rombank => mmu_rombank,
+		iosel   => mmu_iosel,
+		tAddr   => mmu_tAddr,
+		cpuBank => cpuBank,
+		vicBank => vicBank
+	);
+	dbgMmu <= c128_n & mmu_iosel & cpuBank & mmu_rombank & d030(0) & caps_all_n;
+
 	buslogic: entity work.fpga64_buslogic
 	port map (
 		clk => clk32,
 		reset => reset,
 		cpuHasBus => cpuHasBus,
 		aec => aecLoc,
+		dma_active => dma_active,
 
 		bankSwitch => cpuIO(2 downto 0),
+
+		c128_n => c128_n,
+		mmu_rombank => mmu_rombank,
+		mmu_iosel => mmu_iosel,
+		tAddr => mmu_tAddr,
+		cpuBank => cpuBank,
+		vicBank => vicBank,
 
 		game => game,
 		exrom => exrom,
@@ -1036,8 +1201,10 @@ begin
 		busAddr => busAddr,
 		busData => din,
 		vicAddr => vicAddr,
-		vicData => vicData,
+		vicData => vicDataX,
 		sidData => sidDataBus,
+		mmuData => mmuDo,
+		vdcData => unsigned(vdc_q),
 		colorData => colorData,
 		cia1Data => cia1DoBus,
 		cia2Data => cia2DoBus,
@@ -1045,11 +1212,16 @@ begin
 
 		systemWe => systemWe,
 		systemAddr => systemAddr,
+		romAddr => romA,
 		dataToCpu => cpuDi,
 		dataToVic => vicDi,
 
 		cs_vic => cs_vic,
 		cs_sid => cs_sid,
+		cs_mmuL => cs_mmuL,
+		cs_mmuH => cs_mmuH,
+		cs_vdc => cs_vdc,
+		colorA10 => colorA10,
 		cs_color => cs_color,
 		cs_cia1 => cs_cia1,
 		cs_cia2 => cs_cia2,
@@ -1125,25 +1297,90 @@ begin
 			color => kaw_color,
 			rgb => kaw_rgb,
 			kpal => kaw_kpal,
-			hires => open,
+			hires => kaw_hires,
 			hsync => vicHSync,
 			vsync => vicVSync,
 			hblank => vicHBlank,
 			vblank => vicVBlank,
 			locked => kaw_locked,
 			relocks => kaw_relocks,
-			vram_req => vram_req,
-			vram_we => vram_we,
-			vram_addr => vram_addr,
-			vram_din => vram_din,
-			vram_pair => vram_pair,
-			vram_din2 => vram_din2,
+			vram_req => kv_req,
+			vram_we => kv_we,
+			vram_addr => kv_addr,
+			vram_din => kv_din,
+			vram_pair => kv_pair,
+			vram_din2 => kv_din2,
 			vram_q => vram_q,
-			vram_ok => vram_ok,
+			vram_ok => kv_ok,
 			vram_ref_inhibit => vram_ref_inh,
 			dbg => kaw_dbg
 		);
+
+	-- VDC (C128 80 columns) at $D600/$D601 while vdc_on; the CPU access completes on
+	-- enableCpu (CYCLE_CPUE), REU DMA does not reach it.
+	-- C128 build: the VDC is always there ($D600/$D601); vdc_on only picks the video output
+	vdc_cs <= '1' when cs_vdc = '1' and dma_n = '1' else '0';
+	vdc: vdc_c64
+		port map (
+			clk       => clk32,
+			reset     => reset,
+			ena       => '1',
+			tick      => kaw_tick,
+			cs        => vdc_cs,
+			rs        => busAddr(0),
+			we        => busWe,
+			d         => std_logic_vector(busDo),
+			bus_en    => enableCpu,
+			q         => vdc_q,
+			kv_req    => kv_req,
+			kv_we     => kv_we,
+			kv_addr   => kv_addr,
+			kv_din    => kv_din,
+			kv_pair   => kv_pair,
+			kv_din2   => kv_din2,
+			kv_hires  => kaw_hires,
+			kv_ok     => kv_ok,
+			vram_req  => vram_req,
+			vram_we   => vram_we,
+			vram_addr => vram_addr,
+			vram_din  => vram_din,
+			vram_pair => vram_pair,
+			vram_din2 => vram_din2,
+			vram_sel  => vram_sel,
+			vram_ok   => vram_ok,
+			vram_q    => vram_q,
+			hsync     => vdc_hs,
+			vsync     => vdc_vs,
+			hblank    => vdc_hb,
+			vblank    => vdc_vb,
+			r         => vdc_r,
+			g         => vdc_g,
+			b         => vdc_b,
+			dbg       => dbgVdc
+		);
 	vicData <= unsigned(kaw_q);
+
+	-- VIC-IIe (8564/8566) extras, in C128 and C64 mode: $D02F extra keyboard lines
+	-- K0-K2, $D030 bit 0 2 MHz / bit 1 test. Written with the CPU's I/O write
+	-- (the Kawari sees the write too and ignores it); reads replace the Kawari's byte.
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			if reset = '1' then
+				d02f <= "111";
+				d030 <= "00";
+			elsif pulseWrRam = '1' and phi0_cpu = '1' and cs_vic = '1' then
+				if busAddr(5 downto 0) = "101111" then
+					d02f <= std_logic_vector(busDo(2 downto 0));
+				elsif busAddr(5 downto 0) = "110000" then
+					d030 <= std_logic_vector(busDo(1 downto 0));
+				end if;
+			end if;
+		end if;
+	end process;
+	vicDataX <= unsigned(std_logic_vector'("11111" & d02f)) when busAddr(5 downto 0) = "101111" else
+	            unsigned(std_logic_vector'("111111" & d030)) when busAddr(5 downto 0) = "110000" else
+	            vicData;
 	vicAddr(13 downto 0) <= unsigned(kaw_vaddr);
 	vicColorIndex <= unsigned(kaw_color);
 	-- the VIC owns the address bus in phi2 low and in the phi2 high cycles it steals
@@ -1308,7 +1545,8 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 			do => cpuDo,
 			we => cpuWe,
 
-			diIO => cpuIO(7) & cpuIO(6) & '0' & cass_sense & cpuIO(3) & "111",
+			-- 8502: bit 6 is the CAPS LOCK key (input, 0 = locked)
+			diIO => cpuIO(7) & caps_all_n & '0' & cass_sense & cpuIO(3) & "111",
 			doIO => cpuIO
 		);
 
@@ -1401,7 +1639,7 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	                  turbo_slot = '1') and
 	                  cs_ram = '1') or vicWr = '1' else '1';
 
-	romAddr <= "00" & busAddr(14) & busAddr(12 downto 0);
+	romAddr <= romA;   -- from the bus logic: offset in C128.ROM (character ROM included)
 	romCE <= '0' when (sysCycle = CYCLE_VIC0 or sysCycle = CYCLE_VIC1 or sysCycle = CYCLE_VIC2 or
 	                  sysCycle = CYCLE_CPUC or sysCycle = CYCLE_CPUD or sysCycle = CYCLE_CPUE or
 	                  turbo_slot = '1') and
@@ -1525,8 +1763,50 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 		ext_pb <= pb;
 	end process;
 
+	-- C128 extra keys (PS/2): a key on line Kn pulls its port B bit low while $D02F
+	-- bit n is 0
+	c128keys: entity work.c128_keys
+		port map (
+			clk => clk32,
+			theScanCode => theScanCode,
+			newScanCode => newScanCode,
+			keys => xkeys,
+			caps_n => caps_n
+		);
+	process(xkeys, cmb_keys, d02f)
+		variable pb : std_logic_vector(7 downto 0);
+	begin
+		pb := (others => '1');
+		for l in 0 to 2 loop
+			for c in 0 to 7 loop
+				if (xkeys(l*8 + c) = '0' or cmb_keys(l*8 + c) = '0') and d02f(l) = '0' then
+					pb(c) := '0';
+				end if;
+			end loop;
+		end loop;
+		x_pb <= pb;
+	end process;
+
 	cia1_pai <= kbd_pai and ext_pa;
-	cia1_pbi <= kbd_pbi and ext_pb;
+	cia1_pbi <= kbd_pbi and ext_pb and x_pb;
+
+	-- snoop the program's keyboard scan: a $DC01 read that went out on the real bus
+	cmb_snoop <= '1' when enableCpu = '1' and cs_cia1 = '1' and busWe = '0' and busAddr(3 downto 0) = X"1" and
+	                      ext_bus = '1' and baLoc = '1' and dma_n = '1' else '0';
+	combo: entity work.c128_combo
+		port map (
+			clk   => clk32,
+			reset => reset,
+			snoop => cmb_snoop,
+			pa    => cia1_pao,
+			q     => std_logic_vector(ext_q),
+			keys  => cmb_keys,
+			t4080 => t4080,
+			tcaps => tcaps,
+			supp  => cmb_supp
+		);
+	caps_all_n  <= caps_n xor tcaps;
+	d4080_all_n <= d4080_n xor t4080;
 
 -- -----------------------------------------------------------------------
 -- Dummy silence audio output

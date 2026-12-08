@@ -75,7 +75,7 @@ here, the number of units defaults to 4. */
 #define ROM_REQUIRED
 
 /* ROM name will default to "BOOT    ROM" if not defined here... */ 
-#define ROM_FILENAME "C64     ROM"
+#define ROM_FILENAME "C128    ROM"
 
 /* Do we support settings files */
 

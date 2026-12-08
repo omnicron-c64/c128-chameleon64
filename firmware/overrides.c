@@ -20,6 +20,7 @@
 #include "menu.h"
 #include "diskimg.h"
 #include "configstring.h"
+#include "statusword.h"
 
 #define UCI_FILE_REU 0xc2   /* ioctl index of the REU loader in the core */
 
@@ -388,7 +389,13 @@ static void uci_poll(void)
 
 void mainloop()
 {
+	int last4080 = -1;
 	while (1) {
+		/* Picking the 40/80 key option (status bit 7) closes the OSD by itself */
+		int k = (statusword >> 7) & 1;
+		if (last4080 >= 0 && k != last4080)
+			Menu_ShowHide(0);
+		last4080 = k;
 #ifdef PS2_MOUSE
 		HandlePS2Mouse(0);
 #endif

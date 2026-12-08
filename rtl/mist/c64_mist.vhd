@@ -179,7 +179,8 @@ component sdram is port
    b_din2     : in    std_logic_vector(7 downto 0);
    b_dout     : out   std_logic_vector(7 downto 0);
    b_ok       : out   std_logic;
-   b_misalign : out   std_logic_vector(7 downto 0)
+   b_misalign : out   std_logic_vector(7 downto 0);
+   b_sel      : in    std_logic := '0'
 );
 end component;
 
@@ -217,10 +218,10 @@ begin
 end function;
 
 constant CONF_STR : string := 
-	"C64;;"&
+	"C128;;"&
 	MT1541&
 	"F2,CRTPRGTAPREU,Load PRG/CRT/TAP/REU;"& --2
-	"F3,ROM,Load C64/1541 ROM;"& --3
+	"F3,ROM,Load C128 ROM;"& --3
 	"F5,VPL,Load Palette (.vpl);"&
 	"F4pIDX,IDX,Open TAP index;"& --2
 	SEP&
@@ -239,9 +240,11 @@ constant CONF_STR : string :=
 	"P2OJ,Tape progress,Off,On;"&
 	"P2ODF,SID,6581 Mono,6581 Stereo,8580 Mono,8580 Stereo,Pseudo Stereo;"&
 	"P2O6,Audio filter,On,Off;"&
+	"P2O7,40/80 key (output),40 VIC,80 VDC;"&
 	"P2OXZ,Palette,Colodore,Ultimate,Pepto-PAL,Vice,Vice6569R1,Vice6569R5,Vice8565R2,Lemon64;"&
 	"P3,System;"&
 	"P3O3,Joysticks,Normal,Swapped;"&
+	"P3OC,Start in,C128 mode,C64 mode;"&
 	"P3OST,Mouse,Off,Port 1,Port 2;"&
 	"P3OW,Mouse Type,1351,Neos;"&
 	ST1541&
@@ -487,6 +490,9 @@ end component progressbar;
 	signal dot_locked     : std_logic;
 	signal dbg_ext        : std_logic_vector(31 downto 0);
 	signal dbg_kaw        : unsigned(39 downto 0);
+	signal dbg_vdc        : std_logic_vector(31 downto 0);
+	signal dbg_mmu        : unsigned(7 downto 0);
+	signal vram_sel       : std_logic;
 	signal bus_keys_i     : std_logic_vector(63 downto 0);
 	signal bus_joy1_i, bus_joy2_i : std_logic_vector(4 downto 0);
 	signal dbg_force      : std_logic := '0';
@@ -548,6 +554,7 @@ end component progressbar;
 
 	signal c64_rnw: std_logic;
 	signal c64_addr: std_logic_vector(15 downto 0);
+	signal c64_bank: std_logic_vector(1 downto 0);   -- C128: RAM bank (128K)
 	signal c64_data_in: std_logic_vector(7 downto 0);
 	signal c64_data_out: std_logic_vector(7 downto 0);
 
@@ -623,7 +630,7 @@ end component progressbar;
 
 	signal status         : std_logic_vector(63 downto 0);
 
-	-- status(7) and status(12) are not used
+	-- C128 build: status(7) = 40/80 key and video output, status(12) = start in C64 mode
 	type st_drive_t is array(0 to 3) of std_logic_vector(1 downto 0);
 	signal st_drive            : st_drive_t;                   -- status(43/42-41/40-39/38-37/36);
 	signal st_mouse_neos       : std_logic;                    -- status(32)
@@ -731,7 +738,7 @@ end component progressbar;
 	signal ntsc_init_mode_d3: std_logic;
 
 	signal rom_ce : std_logic;
-	signal c64_rom_addr : unsigned(15 downto 0);
+	signal c64_rom_addr : unsigned(16 downto 0);   -- offset in C128.ROM
 
 	signal clk_c64 : std_logic;	-- 31.527mhz (PAL), 32.727mhz(NTSC) clock source
 	signal clk_ram : std_logic; -- 2 x clk_c64
@@ -978,52 +985,21 @@ begin
 
 	cart_loading <= '1' when ioctl_download = '1' and ioctl_index = FILE_CRT else '0';
 
-	cart : cartridge
-	port map (
-		romL => romL,		
-		romH => romH,	
-		UMAXromH => UMAXromH,
-		IOE => IOE,
-		IOF => IOF,
-		mem_write => not ram_we,	
-		mem_ce => not ram_ce,
-		mem_ce_out => mem_ce,
-		mem_write_ok => cart_wr_ok,
-
-		clk32 => clk_c64,
-		reset => reset_n,
-		reset_out => reset_crt,
-		
-		cart_id => cart_id,		
-		cart_exrom => cart_exrom,
-		cart_game => cart_game,
-
-		cart_bank_laddr => cart_bank_laddr,
-		cart_bank_size => cart_bank_size,
-		cart_bank_num => cart_bank_num,
-		cart_bank_type => cart_bank_type,
-		cart_bank_raddr => ioctl_load_addr,
-		cart_bank_wr => cart_hdr_wr,
-		
-	 	cart_attached => cart_attached,
-		cart_loading => cart_loading,
-		
-		c64_mem_address_in => c64_addr,
-		c64_data_out => c64_data_out,
-		data_out => cart_data_out,
-		data_oe => cart_data_oe,
-
-		sdram_address_out => c64_addr_temp,
-		exrom	=> exrom,							
-		game => game,
-		IOE_ena => ioE_rom,
-		IOF_ena => ioF_rom,
-		max_ram => max_ram,
-		ext_sid_cs => ext_sid_cs,
-		freeze_key => cart_freeze,
-		nmi => nmi,
-		nmi_ack => nmi_ack
-	);
+	-- VDC test build: cartridge.v (CRT images) dropped to make room for the VDC;
+	-- these are its outputs with no cartridge attached.
+	mem_ce        <= not ram_ce;
+	cart_wr_ok    <= '1';
+	reset_crt     <= '0';
+	cart_data_out <= (others => '1');
+	cart_data_oe  <= '0';
+	c64_addr_temp <= "000000" & c64_bank & c64_addr;   -- C128: bank 1 at $010000
+	exrom         <= '1';
+	game          <= '1';
+	ioE_rom       <= '0';
+	ioF_rom       <= '0';
+	max_ram       <= '0';
+	ext_sid_cs    <= '0';
+	nmi           <= '0';
 
 	-- MIDI removed: the Chameleon has no MIDI/UART pins to drive
 	midi_data  <= x"FF";
@@ -1110,7 +1086,7 @@ begin
 					if ioctl_addr = 0 then
 						ioctl_load_addr <= C64_ROM_START;
 					end if;
-					if ioctl_addr(24 downto 15) = 0 then
+					if ioctl_addr(24 downto 17) = 0 then   -- C128.ROM: up to 128K
 						ioctl_ram_wr <= '1';
 					end if;
 				end if;
@@ -1232,7 +1208,7 @@ begin
 			if erasing = '1' and mist_cycle = '1' and mist_cycleD = '1' then
 				ioctl_bs <= "01";
 				-- erase up to 0xFFFF
-				if ioctl_load_addr(16 downto 0) = '1'&x"0000" then
+				if ioctl_load_addr(17 downto 0) = "10"&x"0000" then   -- C128: both 64K banks
 					if ioctl_load_addr < CRT_MEM_START and erase_cartram = '1' then
 						ioctl_load_addr <= CRT_MEM_START;
 						ioctl_ram_wr <= '1';
@@ -1535,7 +1511,8 @@ begin
 		b_din2 => vram_din2,
 		b_dout => vram_q,
 		b_ok => vram_ok,
-		b_misalign => vram_misalign
+		b_misalign => vram_misalign,
+		b_sel => vram_sel
 	);
 
 	audio_data_l_mix <= audio_data_l when st_tape_sound = '0' else
@@ -1581,7 +1558,8 @@ begin
 		kbd_clk => not ps2_clk,
 		kbd_dat => ps2_dat,
 
-		std_logic_vector(ramAddr) => c64_addr,
+		std_logic_vector(ramAddr(15 downto 0)) => c64_addr,
+		std_logic_vector(ramAddr(17 downto 16)) => c64_bank,
 		std_logic_vector(ramDataOut) => c64_ram_dout,
 		ramDataIn => unsigned(c64_ram_din),
 		ramCE => ram_ce,
@@ -1725,7 +1703,13 @@ begin
 		vram_q => vram_q,
 		vram_ok => vram_ok,
 		vram_ref_inh => vram_ref_inh,
-		vram_slot0 => vram_slot0
+		vram_slot0 => vram_slot0,
+		vram_sel => vram_sel,
+		vdc_on => status(7),
+		d4080_n => not status(7),
+		c64mode => status(12),
+		dbgMmu => dbg_mmu,
+		dbgVdc => dbg_vdc
 	);
 
 	mouse1_en <= '1' when st_mouse_port = "01" else '0';
@@ -2150,6 +2134,16 @@ begin
 							dbg_rd <= std_logic_vector(dbg_bus_q);
 						elsif DBG_ADDR(7 downto 0) = x"3C" then
 							dbg_rd <= "000000" & dbg_bus_req & dbg_bus_ack;
+						elsif DBG_ADDR(7 downto 0) = x"3E" then
+							dbg_rd <= dbg_vdc(7 downto 0);     -- VDC: pend/grant/active_h/active_v
+						elsif DBG_ADDR(7 downto 0) = x"3F" then
+							dbg_rd <= dbg_vdc(15 downto 8);    -- VDC video RAM requests (mod 256)
+						elsif DBG_ADDR(7 downto 0) = x"2A" then
+							dbg_rd <= dbg_vdc(23 downto 16);   -- VDC B accesses dropped
+						elsif DBG_ADDR(7 downto 0) = x"2B" then
+							dbg_rd <= dbg_vdc(31 downto 24);   -- VDC reads served after 12 clocks
+						elsif DBG_ADDR(7 downto 0) = x"2C" then
+							dbg_rd <= std_logic_vector(dbg_mmu);   -- C128: c128_n, iosel, cpuBank(2), rombank(2), 2 MHz, caps_n
 						elsif DBG_ADDR(7 downto 0) = x"3D" then
 							dbg_rd <= vram_misalign;   -- SDRAM accesses that started off a slot boundary
 						elsif DBG_ADDR(7 downto 0) = x"20" then
