@@ -28,8 +28,13 @@
 --      $0C000 C128 BASIC LO ($4000-$7FFF), 16K
 --      $10000 C128 BASIC HI ($8000-$BFFF), 16K
 --      $14000 character ROM, 8K: first 4K C64 mode, second 4K C128 mode
---  - no Z80 (the MMU starts in 8502 mode), no function ROMs, no cartridge ROMs
---    in C128 mode (reads there see the open bus)
+--  - Z80 (step 4): z80_n = '0' while the Z80 has the bus. Its memory map as in
+--    the MiSTer core: $0xxx reads the Z80 BIOS (C128 KERNAL + $1000) when the
+--    MMU selects system ROM, $1000-$13FF is colour RAM when I/O is selected,
+--    $Dxxx is RAM (writes to $D5xx also reach the MMU); its I/O cycles (z80io,
+--    first window only) see the $Dxxx chips.
+--  - no function ROMs, no cartridge ROMs in C128 mode (reads there see the
+--    open bus)
 -- -----------------------------------------------------------------------
 
 library IEEE;
@@ -60,6 +65,10 @@ entity fpga64_buslogic is
 		tAddr       : in unsigned(15 downto 0); -- translated address (page 0/1 relocation)
 		cpuBank     : in unsigned(1 downto 0);
 		vicBank     : in unsigned(1 downto 0);
+
+		-- Z80
+		z80_n       : in std_logic := '1';      -- "0" the Z80 has the bus
+		z80io       : in std_logic := '0';      -- Z80 I/O cycle (first window, not an interrupt acknowledge)
 
 		-- From cartridge port
 		game    : in std_logic;
@@ -221,7 +230,7 @@ begin
 					when X"C" | X"E" | X"F" =>
 						if dma_active = '0' and busAddr(15 downto 4) = X"FF0" and busAddr(3 downto 0) < X"5" then
 							cs_mmuHReg <= '1';
-						elsif busWe = '0' then
+						elsif busWe = '0' and z80io = '0' then
 							case mmu_rombank is
 							when "00" =>
 								cs_romReg <= '1';
@@ -235,7 +244,7 @@ begin
 							cs_ramReg <= '1';
 						end if;
 					when X"D" =>
-						if mmu_iosel = '0' then
+						if (z80_n = '1' and mmu_iosel = '0') or z80io = '1' then
 							case busAddr(11 downto 8) is
 							when X"0" | X"1" | X"2" | X"3" =>
 								cs_vicReg <= '1';
@@ -261,8 +270,12 @@ begin
 						elsif busWe = '0' then
 							case mmu_rombank is
 							when "00" =>
-								cs_romReg <= '1';
-								romA <= charOfs + ("00000" & busAddr(11 downto 0));
+								if z80_n = '1' then
+									cs_romReg <= '1';
+									romA <= charOfs + ("00000" & busAddr(11 downto 0));
+								else
+									cs_ramReg <= '1';   -- the Z80 sees RAM here
+								end if;
 							when "11" =>
 								cs_ramReg <= '1';
 							when others =>
@@ -270,9 +283,13 @@ begin
 							end case;
 						else
 							cs_ramReg <= '1';
+							-- Z80 memory writes to $D5xx also reach the MMU
+							if busAddr(11 downto 8) = X"5" and dma_active = '0' and mmu_iosel = '0' then
+								cs_mmuLReg <= '1';
+							end if;
 						end if;
 					when X"4" | X"5" | X"6" | X"7" | X"8" | X"9" | X"A" | X"B" =>
-						if busWe = '0' then
+						if busWe = '0' and z80io = '0' then
 							case mmu_rombank is
 							when "00" =>
 								cs_romReg <= '1';
@@ -286,6 +303,20 @@ begin
 							when others =>
 								null;
 							end case;
+						else
+							cs_ramReg <= '1';
+						end if;
+					when X"1" =>
+						if busAddr(11 downto 10) = "00" and z80_n = '0' and mmu_iosel = '0' and dma_active = '0' then
+							cs_colorReg <= '1';
+						else
+							cs_ramReg <= '1';
+						end if;
+					when X"0" =>
+						if z80_n = '0' and z80io = '0' and mmu_rombank = "00" and busWe = '0' and dma_active = '0' then
+							-- Z80 BIOS: C128 KERNAL $D000-$DFFF
+							cs_romReg <= '1';
+							romA <= ROM_KERNAL + ("0000" & '1' & busAddr(11 downto 0));
 						else
 							cs_ramReg <= '1';
 						end if;

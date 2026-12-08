@@ -63,6 +63,9 @@ entity fpga64_sid_iec is
 		d4080_n     : in  std_logic := '1';
 		c64mode     : in  std_logic := '0';
 		dbgMmu      : out unsigned(7 downto 0);  -- c128_n, iosel, cpuBank, rombank, 2 MHz, caps_n
+		dbgZ80      : out unsigned(47 downto 0); -- last Z80 I/O: addr, data, flags; I/O count; live flags
+		dbgZlogA    : in  unsigned(4 downto 0) := (others => '0');
+		dbgZlogQ    : out unsigned(31 downto 0); -- Z80 I/O log entry: addr, data, 0000000 & we
 		tap_playstop_key : out std_logic;
 
 		-- external memory
@@ -438,6 +441,47 @@ architecture rtl of fpga64_sid_iec is
 	signal cpuDi: unsigned(7 downto 0);
 	signal cpuDo: unsigned(7 downto 0);
 	signal cpuIO: unsigned(7 downto 0);
+
+	-- 8502 and Z80 (step 4)
+	signal cpuWe_T65: std_logic;
+	signal cpuAddr_T65: unsigned(15 downto 0);
+	signal cpuDo_T65: unsigned(7 downto 0);
+	signal en6510: std_logic;
+	signal cpuWe_T80: std_logic;
+	signal cpuAddr_T80: unsigned(15 downto 0);
+	signal cpuDo_T80: unsigned(7 downto 0);
+	signal cpuDi_T80: unsigned(7 downto 0);
+	signal z80_busak_n: std_logic;
+	signal z80_act: std_logic;              -- the Z80 has the bus
+	signal z80_io: std_logic;
+	signal z80_ionew: std_logic;
+	signal z80_m1: std_logic;
+	signal z80_iord: std_logic;
+	signal z80_iorq: std_logic;
+	signal z80io_eff: std_logic;            -- I/O cycle, first window: the chips are selected
+	signal z80_win: std_logic;              -- this cycle's Z80 access really runs
+	signal z80_cen: std_logic := '0';
+	signal z80_lat: std_logic := '0';
+	signal z80_wait_n: std_logic;
+	signal z80_di: unsigned(7 downto 0) := (others => '0');
+	signal z80_ran: std_logic := '0';
+	signal z80_xarm: std_logic := '0';     -- a real-chip access waits for the next cycle
+	signal z80_xrun: std_logic := '0';     -- this cycle runs it
+	signal z80_iodone: std_logic := '0';
+	signal mmu_z80_n: std_logic;
+	signal cpumode: std_logic;
+	signal z80_nb: std_logic;
+	signal z80_busrq_n: std_logic;
+	signal z80d_a: unsigned(15 downto 0) := (others => '0');
+	signal z80d_d: unsigned(7 downto 0) := (others => '0');
+	signal z80d_cnt: unsigned(7 downto 0) := (others => '0');
+	signal z80d_lat: unsigned(7 downto 0) := (others => '0');
+	type zlog_t is array(0 to 31) of unsigned(31 downto 0);
+	signal zlog: zlog_t;
+	signal zlog_idx: unsigned(4 downto 0) := (others => '0');
+	signal zlog_rd: std_logic := '0';
+	signal zlog_ra: unsigned(15 downto 0);
+	signal zlog_rf: unsigned(1 downto 0);
 
 	signal ioF_ext: std_logic;
 	signal ioE_ext: std_logic;
@@ -815,10 +859,11 @@ begin
 				-- decided on tick 8, once the Kawari's BA for this cycle is known (tick 4)
 				cpu_go := '0';
 				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and cpu_pause = '0' and
-				   ext_sel = '1' then
+				   ext_sel = '1' and (z80_act = '0' or z80_xarm = '1') then
 					cpu_go := '1';
 				end if;
 				cpu_rsv <= cpu_go;
+				z80_xrun <= cpu_go and z80_act;
 				ext_cs_r <= '0';
 				aux_scan <= '0';
 				aux_usb <= '0';
@@ -893,13 +938,21 @@ begin
 						end if;
 					end if;
 				end if;
+			elsif sysCycle = CYCLE_IDLE7 then
+				-- a Z80 real-chip access latched on tick 5 runs next cycle, reserved on tick 0
+				-- (chameleon_io takes the address early in the cycle)
+				if z80_act = '1' and ext_sel = '1' and z80_xrun = '0' then
+					z80_xarm <= '1';
+				end if;
 			elsif sysCycle = CYCLE_IEC0 then
 				-- tick 8: a write always goes out; a read while BA is high, and also while
 				-- BA is low but AEC is still high in phi2 (the first 3 BA-low cycles): a
 				-- halted 6510 keeps reading the bus, which matters for read side effects
 				-- ($DC0D/$DD0D). baVic = BA of this cycle, baCpu/baHist = 3 cycles before.
+				-- (a Z80 access goes out only when its cycle runs: BA high)
 				if cpu_rsv = '1' and dma_n = '1' and
-				   (cpuWe = '1' or baVic = '1' or baCpu = '1' or baHist /= "00") then
+				   ((z80_act = '0' and (cpuWe = '1' or baVic = '1' or baCpu = '1' or baHist /= "00")) or
+				    (z80_act = '1' and baVic = '1')) then
 					ext_cs_r <= '1';
 					ext_acc_cnt <= ext_acc_cnt + 1;
 				end if;
@@ -908,6 +961,14 @@ begin
 					ext_cs_r <= '1';
 					ext_acc_cnt <= ext_acc_cnt + 1;
 				end if;
+			end if;
+			-- the deferred Z80 access has run: done
+			if sysCycle = CYCLE_CPUF and z80_xrun = '1' and z80_win = '1' then
+				z80_xarm <= '0';
+			end if;
+			if reset = '1' then
+				z80_xarm <= '0';
+				z80_xrun <= '0';
 			end if;
 			dbg_tr_q <= tr_ram(to_integer(dbg_tr_rda));
 		end if;
@@ -977,15 +1038,18 @@ begin
 		end if;
 	end process;
 
+	-- Z80: its access runs only in a cycle with BA high (writes too), see z80_win
 	cpuHasBus <= '0' when turbo_stall = '1' else '1' when
 	                      (dma_n = '0' and phi0_cpu = '1' and aecVic = '1') or -- dma access counts as CPU access in this context
-	                      (aecLoc = '1' and (baLoc = '1' or cpuWe = '1')) else '0';
+	                      (z80_act = '0' and aecLoc = '1' and (baLoc = '1' or cpuWe = '1')) or
+	                      (z80_act = '1' and dma_n = '1' and aecLoc = '1' and z80_win = '1') else '0';
 
 	turbo_reg_en <= '1' when turbo_sel = "01" else '0';
 
 	-- C128: $D030 bit 0 = 2 MHz (the early turbo cycle: RAM/ROM run at 2 MHz, I/O stays 1 MHz)
-	turbo_en <= '1' when (turbo_sel = "10") or d030(0) = '1' or
-	                     (turbo_sel = "01" and turbo_switch(0) = '1') else
+	-- (the Z80 always runs at its normal rate)
+	turbo_en <= '1' when ((turbo_sel = "10") or d030(0) = '1' or
+	                      (turbo_sel = "01" and turbo_switch(0) = '1')) and z80_act = '0' else
 	            '0';
 	turbo <= '1' when turbo_en_sync = '1' and turbo_dis = '0' else '0';
 	-- only plain RAM/ROM cycles run early; any I/O chip, colour RAM, cartridge I/O,
@@ -1011,9 +1075,12 @@ begin
 	                     cs_vdc = '0' and cs_mmuL = '0' else '0';
 	-- I/O visible at $Dxxx: Ultimax, or CHAREN=1 with LORAM/HIRAM not both 0
 	-- C128 mode: the MMU's I/O select ($FF00 bit 0 = 0)
+	-- Z80: only its I/O cycles (first window) reach the chips
 	io_next <= '1' when busAddr(15 downto 12) = X"D" and
-	                    ((c128_n = '0' and mmu_iosel = '0') or
-	                     (c128_n = '1' and ((exrom = '1' and game = '0') or (cpuIO(2) = '1' and cpuIO(1 downto 0) /= "00")))) else '0';
+	                    ((dma_n = '1' and z80_act = '1' and z80io_eff = '1') or
+	                     ((dma_n = '0' or z80_act = '0') and
+	                      ((c128_n = '0' and mmu_iosel = '0') or
+	                       (c128_n = '1' and ((exrom = '1' and game = '0') or (cpuIO(2) = '1' and cpuIO(1 downto 0) /= "00")))))) else '0';
 	turbo_stall <= turbo_after and io_next;
 
 	process(clk32)
@@ -1146,18 +1213,123 @@ begin
 	aecVic <= not addrValidVic;
 	aecLoc <= aecVic and dma_n;
 
+	-- -----------------------------------------------------------------------
+	-- Z80 (T80, as in the C128 MiSTer core)
+	-- -----------------------------------------------------------------------
+	-- Same order as the MiSTer core: two T-states (each followed by T80pa's second
+	-- half-step) on ticks 1-4, then the next access is latched on tick 5 and runs in
+	-- the rest of the cycle (real-bus I/O reserved on tick 7, issued on tick 8).
+	-- The T80 only ever sees z80_di, the byte of its last access registered on tick 0
+	-- of the next cycle, where RAM, ROM and real-chip data are all valid. An I/O read holds T2 (WAIT) until its access has run, so T3 samples the
+	-- byte the chip returned.
+	-- A cycle with BA low (VIC), REU DMA, an aux real-bus access or the paused CPU
+	-- (menu) does not run the Z80's access: no clocks next cycle, the access repeats.
+	z80_win <= '1' when baLoc = '1' and cpu_pause = '0' and aux_cyc = '0' and
+	                    not (z80_act = '1' and ext_sel = '1' and z80_xrun = '0') else '0';
+	z80_act <= z80_busak_n;
+	z80_nb  <= not z80_act;
+	z80_busrq_n <= not mmu_z80_n;   -- the 8502 selected: the Z80 gives up the bus
+	z80io_eff <= z80_io and z80_ionew and not z80_m1;
+	z80_wait_n <= '0' when z80_iord = '1' and z80_iodone = '0' else '1';
+	cpuDi_T80 <= z80_di;
+
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			z80_cen <= '0';
+			z80_lat <= '0';
+			if (sysCycle = CYCLE_IDLE0 or sysCycle = CYCLE_IDLE2) and z80_ran = '1' then
+				z80_cen <= '1';       -- ticks 1 and 3
+			end if;
+			-- the access's byte: real-chip data (ext_q) is valid at the end of tick 0, as for
+			-- the aux reads; the bus address is still this access's until the latch on tick 5
+			if sysCycle = CYCLE_IDLE0 and z80_ran = '1' then
+				z80_di <= cpuDi;
+			end if;
+			if sysCycle = CYCLE_IDLE0 and zlog_rd = '1' then
+				zlog_rd <= '0';
+				zlog(to_integer(zlog_idx - 1)) <= zlog_ra & cpuDi & zlog_rf & ext_q(5 downto 0);
+			end if;
+			if sysCycle = CYCLE_IDLE4 and z80_ran = '1' then
+				z80_lat <= '1';       -- tick 5
+			end if;
+			if sysCycle = CYCLE_CPUF then
+				z80_ran <= z80_win;
+				if z80_win = '1' and z80_act = '1' and z80io_eff = '1' and cpuWe_T80 = '0' then
+					z80_iodone <= '1';
+				end if;
+				if z80_win = '1' and z80_act = '1' and z80io_eff = '1' then
+					z80d_a <= busAddr;
+					z80d_d <= cpuDi;
+					if cpuWe_T80 = '1' then z80d_d <= cpuDo_T80; end if;
+					z80d_cnt <= z80d_cnt + 1;
+					if zlog_idx /= 31 then
+						zlog_idx <= zlog_idx + 1;
+					end if;
+					if cpuWe_T80 = '1' then
+						zlog(to_integer(zlog_idx)) <= busAddr & cpuDo_T80 & "00000001";
+					else
+						zlog_rd <= '1';
+						zlog_ra <= busAddr;
+						zlog_rf <= cpu_rsv & ext_cs_r;
+					end if;
+				end if;
+				if z80_iord = '1' or z80_iorq = '1' then
+					z80d_lat <= z80d_lat + 1;
+				end if;
+			end if;
+			if z80_iorq = '0' then
+				z80_iodone <= '0';
+			end if;
+			dbgZlogQ <= zlog(to_integer(dbgZlogA));
+			if reset = '1' then
+				z80_iodone <= '0';
+				zlog_idx <= (others => '0');
+			end if;
+		end if;
+	end process;
+
+	cpu_z80: entity work.cpu_z80
+	port map (
+		clk     => clk32,
+		enable  => z80_cen,
+		latch   => z80_lat,
+		reset   => reset,
+		irq_n   => irqLoc,
+		wait_n  => z80_wait_n,
+		busrq_n => z80_busrq_n,
+		busak_n => z80_busak_n,
+		io      => z80_io,
+		ionew   => z80_ionew,
+		m1      => z80_m1,
+		iord    => z80_iord,
+		iorq    => z80_iorq,
+		di      => cpuDi_T80,
+		do      => cpuDo_T80,
+		addr    => cpuAddr_T80,
+		we      => cpuWe_T80
+	);
+
+	-- the 8502 runs while the MMU selects it and the Z80 has given up the bus
+	en6510 <= enableCpu and mmu_z80_n and not z80_act;
+	cpuAddr <= cpuAddr_T80 when z80_act = '1' else cpuAddr_T65;
+	cpuDo   <= cpuDo_T80   when z80_act = '1' else cpuDo_T65;
+	cpuWe   <= cpuWe_T80   when z80_act = '1' else cpuWe_T65;
+
 	busWe <= cpuWe when dma_n = '1' else not rnw_i;
 	busAddr <= cpuAddr when dma_n = '1' else addr_i;
 	busDo <= cpuDo when dma_n = '1' else din;
 
-	-- C128 MMU 8722 (C128 MiSTer, Erik Scheffers). No Z80 in this build: it starts in
-	-- 8502 mode (cpumode '1'), and the 8502 KERNAL initialises it at $E000.
+	-- C128 MMU 8722 (C128 MiSTer, Erik Scheffers). After a reset the Z80 runs first
+	-- (its BIOS at $0000 hands over to the 8502 through $D505), as on a C128; with
+	-- "start in C64 mode" the 8502 starts at once, as in the MiSTer core.
 	dma_active <= not dma_n;
+	cpumode <= c64mode;
 	mmu: entity work.mmu8722
 	port map (
 		sys256k => '0',
 		osmode  => c64mode,
-		cpumode => '1',
+		cpumode => cpumode,
 		clk     => clk32,
 		reset   => reset,
 		enable  => enableCpu,
@@ -1176,7 +1348,7 @@ begin
 		fsdiri  => '1',
 		fsdiro  => fsdir,
 		c128_n  => c128_n,
-		z80_n   => open,
+		z80_n   => mmu_z80_n,
 		rombank => mmu_rombank,
 		iosel   => mmu_iosel,
 		tAddr   => mmu_tAddr,
@@ -1184,6 +1356,8 @@ begin
 		vicBank => vicBank
 	);
 	dbgMmu <= c128_n & mmu_iosel & cpuBank & mmu_rombank & d030(0) & caps_all_n;
+	dbgZ80 <= z80d_lat & z80d_cnt & z80d_d & z80d_a(15 downto 8) & z80d_a(7 downto 0) &
+	          (z80_act & mmu_z80_n & z80_io & z80_ionew & z80_m1 & z80_iodone & z80_wait_n & cpuWe_T80);
 
 	buslogic: entity work.fpga64_buslogic
 	port map (
@@ -1201,6 +1375,9 @@ begin
 		tAddr => mmu_tAddr,
 		cpuBank => cpuBank,
 		vicBank => vicBank,
+
+		z80_n => z80_nb,
+		z80io => z80io_eff,
 
 		game => game,
 		exrom => exrom,
@@ -1551,16 +1728,16 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 		port map (
 			clk => clk32,
 			reset => reset,
-			enable => enableCpu,
+			enable => en6510,
 			nmi_n => nmiLoc,
 			nmi_ack => nmi_ack,
 			irq_n => irqLoc,
 			rdy => baLoc,
 
 			di => cpuDi,
-			addr => cpuAddr,
-			do => cpuDo,
-			we => cpuWe,
+			addr => cpuAddr_T65,
+			do => cpuDo_T65,
+			we => cpuWe_T65,
 
 			-- 8502: bit 6 is the CAPS LOCK key (input, 0 = locked)
 			diIO => cpuIO(7) & caps_all_n & '0' & cass_sense & cpuIO(3) & "111",
@@ -1652,8 +1829,10 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	fs_srqin <= iec_srq_i and iec_srq_lvl;
 	fs_tick <= '1' when sysCycle = CYCLE_CPUF else '0';
 	fs_wr <= '1' when pulseWrRam = '1' and phi0_cpu = '1' and cs_cia1 = '1' else '0';
-	fs_rd <= '1' when enableCpu = '1' and cs_cia1 = '1' and busWe = '0' and busAddr(3 downto 0) = X"D" and
-	                  baLoc = '1' and dma_n = '1' else '0';
+	-- (the Z80 takes its byte on tick 0 of the next cycle: its read clears the flags then)
+	fs_rd <= '1' when ((z80_act = '0' and enableCpu = '1' and baLoc = '1') or
+	                   (z80_act = '1' and sysCycle = CYCLE_IDLE0 and z80_ran = '1')) and
+	                  cs_cia1 = '1' and busWe = '0' and busAddr(3 downto 0) = X"D" and dma_n = '1' else '0';
 	fastser: entity work.c128_fastser
 		port map (
 			clk => clk32,

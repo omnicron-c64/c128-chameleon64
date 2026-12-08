@@ -504,6 +504,8 @@ end component progressbar;
 	signal dbg_kaw        : unsigned(39 downto 0);
 	signal dbg_vdc        : std_logic_vector(31 downto 0);
 	signal dbg_mmu        : unsigned(7 downto 0);
+	signal dbg_z80        : unsigned(47 downto 0);
+	signal dbg_zlog       : unsigned(31 downto 0);
 	signal vram_sel       : std_logic;
 	signal bus_keys_i     : std_logic_vector(63 downto 0);
 	signal bus_joy1_i, bus_joy2_i : std_logic_vector(4 downto 0);
@@ -1726,6 +1728,9 @@ begin
 		d4080_n => not status(7),
 		c64mode => status(12),
 		dbgMmu => dbg_mmu,
+		dbgZ80 => dbg_z80,
+		dbgZlogA => unsigned(DBG_ADDR(6 downto 2)),
+		dbgZlogQ => dbg_zlog,
 		dbgVdc => dbg_vdc
 	);
 
@@ -2200,6 +2205,22 @@ begin
 							dbg_rd <= dbg_vdc(31 downto 24);   -- VDC reads served after 12 clocks
 						elsif DBG_ADDR(7 downto 0) = x"2C" then
 							dbg_rd <= std_logic_vector(dbg_mmu);   -- C128: c128_n, iosel, cpuBank(2), rombank(2), 2 MHz, caps_n
+						elsif DBG_ADDR(10) = '0' and DBG_ADDR(7) = '1' then   -- $80-$FF: Z80 I/O log (32 x addr hi, lo, data, we)
+							case DBG_ADDR(1 downto 0) is
+							when "00" => dbg_rd <= std_logic_vector(dbg_zlog(31 downto 24));
+							when "01" => dbg_rd <= std_logic_vector(dbg_zlog(23 downto 16));
+							when "10" => dbg_rd <= std_logic_vector(dbg_zlog(15 downto 8));
+							when others => dbg_rd <= std_logic_vector(dbg_zlog(7 downto 0));
+							end case;
+						elsif DBG_ADDR(7 downto 3) = "01001" then   -- $48-$4F: Z80 debug
+							case DBG_ADDR(2 downto 0) is
+							when "000" => dbg_rd <= std_logic_vector(dbg_z80(7 downto 0));
+							when "001" => dbg_rd <= std_logic_vector(dbg_z80(15 downto 8));
+							when "010" => dbg_rd <= std_logic_vector(dbg_z80(23 downto 16));
+							when "011" => dbg_rd <= std_logic_vector(dbg_z80(31 downto 24));
+							when "100" => dbg_rd <= std_logic_vector(dbg_z80(39 downto 32));
+							when others => dbg_rd <= std_logic_vector(dbg_z80(47 downto 40));
+							end case;
 						elsif DBG_ADDR(7 downto 0) = x"40" then
 							dbg_rd <= dbg_drv(23 downto 16);   -- 1571 CPU address lo
 						elsif DBG_ADDR(7 downto 0) = x"41" then
