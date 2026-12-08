@@ -79,8 +79,8 @@ here, the number of units defaults to 4. */
 
 /* Do we support settings files */
 
-#undef CONFIG_SETTINGS_FILENAME "CORE    CFG"
-#undef CONFIG_SETTINGS
+#define CONFIG_SETTINGS_FILENAME "C128    CFG"
+#define CONFIG_SETTINGS
 
 
 /************************
