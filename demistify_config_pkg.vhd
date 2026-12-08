@@ -92,6 +92,13 @@ constant demistify_serialdebug : std_logic := '0';
 			BUS_KEYS   : OUT STD_LOGIC_VECTOR(63 DOWNTO 0);
 			BUS_JOY1   : OUT STD_LOGIC_VECTOR(4 DOWNTO 0);
 			BUS_JOY2   : OUT STD_LOGIC_VECTOR(4 DOWNTO 0);
+			IEC_ATN_O  : OUT STD_LOGIC;
+			IEC_CLK_O  : OUT STD_LOGIC;
+			IEC_DATA_O : OUT STD_LOGIC;
+			IEC_SRQ_O  : OUT STD_LOGIC;
+			IEC_CLK_I  : IN STD_LOGIC := '1';
+			IEC_DATA_I : IN STD_LOGIC := '1';
+			IEC_SRQ_I  : IN STD_LOGIC := '1';
 			UART_RX    : IN STD_LOGIC;
 			UART_TX    : OUT STD_LOGIC
 		);

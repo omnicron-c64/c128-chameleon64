@@ -124,6 +124,13 @@ module c64_mist_top(
 	output [63:0] BUS_KEYS,
 	output  [4:0] BUS_JOY1,
 	output  [4:0] BUS_JOY2,
+	output        IEC_ATN_O,
+	output        IEC_CLK_O,
+	output        IEC_DATA_O,
+	output        IEC_SRQ_O,
+	input         IEC_CLK_I,
+	input         IEC_DATA_I,
+	input         IEC_SRQ_I,
 `endif
 	input         UART_RX,
 	output        UART_TX
@@ -252,6 +259,13 @@ c64_mist (
 	.BUS_KEYS(BUS_KEYS),
 	.BUS_JOY1(BUS_JOY1),
 	.BUS_JOY2(BUS_JOY2),
+	.IEC_ATN_O(IEC_ATN_O),
+	.IEC_CLK_O(IEC_CLK_O),
+	.IEC_DATA_O(IEC_DATA_O),
+	.IEC_SRQ_O(IEC_SRQ_O),
+	.IEC_CLK_I(IEC_CLK_I),
+	.IEC_DATA_I(IEC_DATA_I),
+	.IEC_SRQ_I(IEC_SRQ_I),
 `endif
 `ifdef CLOCK_IN_50
 	.CLOCK_IN(CLOCK_50),

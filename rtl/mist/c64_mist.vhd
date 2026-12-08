@@ -74,6 +74,14 @@ port
 	BUS_KEYS      : out std_logic_vector(63 downto 0);
 	BUS_JOY1      : out std_logic_vector(4 downto 0);
 	BUS_JOY2      : out std_logic_vector(4 downto 0);
+	-- Chameleon IEC socket (line levels, 1 = released); used when the OSD option is on
+	IEC_ATN_O     : out std_logic;
+	IEC_CLK_O     : out std_logic;
+	IEC_DATA_O    : out std_logic;
+	IEC_SRQ_O     : out std_logic;
+	IEC_CLK_I     : in  std_logic := '1';
+	IEC_DATA_I    : in  std_logic := '1';
+	IEC_SRQ_I     : in  std_logic := '1';
 	-- Clocks
    CLOCK_IN   : in    std_logic;
 
@@ -199,20 +207,20 @@ begin
 end function;
 
 function ST1541 return string is
-variable s: string(1 to DRIVE_N*47);
+variable s: string(1 to DRIVE_N*54);
 begin
 	for i in 0 to DRIVE_N-1 loop
 		--P3Oab(cd,ef,gh)...
-		s(i*47+1 to i*47+47):="P3O"&character'val(i*2+97)&character'val(i*2+98)&",Drive "&character'val(i+56)&",Enable,Enable if mounted,Disable;";
+		s(i*54+1 to i*54+54):="P3O"&character'val(i*2+97)&character'val(i*2+98)&",Internal drive,Enable,Enable if mounted,Disable;";
 	end loop;
 	return s;
 end function;
 
 function MT1541 return string is
-variable s: string(1 to DRIVE_N*28);
+variable s: string(1 to DRIVE_N*35);
 begin
 	for i in 0 to DRIVE_N-1 loop
-		s(i*28+1 to i*28+28):="S"&character'val(i+48)&"U,D64G64D71,Mount Drive "&character'val(i+56)&";";
+		s(i*35+1 to i*35+35):="S"&character'val(i+48)&"U,D64G64D71,Mount internal drive;";
 	end loop;
 	return s;
 end function;
@@ -248,7 +256,9 @@ constant CONF_STR : string :=
 	"P3OST,Mouse,Off,Port 1,Port 2;"&
 	"P3OW,Mouse Type,1351,Neos;"&
 	ST1541&
-	"P3Ok,Drive 8 type,1571,1541;"&
+	"P3Ok,Internal drive type,1571,1541;"&
+	"P3Olm,Internal drive ID,8,9,10,11;"&
+	"P3On,IEC socket (real drives),Off,On;"&
 	"P3OG,Disk Write,Enable,Disable;"&
 	"P3OQR,Userport,4-player IF,UART,UP9600;"&
 	"P3O4,CIA Model,6256,8521;"&
@@ -1930,6 +1940,8 @@ begin
 		signal drv_fclk_o         : std_logic := '1';
 		signal c64_srq_r, c64_srq_r2 : std_logic := '1';
 		signal drv_data_in, drv_clk_in, drv_fclk_in : std_logic;
+		signal ext_en : std_logic;
+		signal ext_clk_s, ext_data_s, ext_srq_s : std_logic_vector(1 downto 0) := "11";
 	begin
 
 	-- synchronizers
@@ -1946,7 +1958,11 @@ begin
 			c1541_iec_fclk_i <= c1541_iec_fclk_i_r;
 			c64_srq_r  <= drv_fclk_o;
 			c64_srq_r2 <= c64_srq_r;
-			c64_iec_srq_i <= c64_srq_r2;
+			c64_iec_srq_i <= c64_srq_r2 and ext_srq_s(1);
+			-- IEC socket inputs (real drives), forced released when the socket is off
+			ext_clk_s  <= ext_clk_s(0)  & (IEC_CLK_I  or not ext_en);
+			ext_data_s <= ext_data_s(0) & (IEC_DATA_I or not ext_en);
+			ext_srq_s  <= ext_srq_s(0)  & (IEC_SRQ_I  or not ext_en);
 		end if;
 	end process;
 	-- the drive also sees its own outputs on the bus (wired AND)
@@ -1956,9 +1972,15 @@ begin
 			if dbg_dfclk_d = '1' and drv_fclk_o = '0' then dbg_dfclk_cnt <= dbg_dfclk_cnt + 1; end if;
 		end if;
 	end process;
-	drv_data_in <= c1541_iec_data_i and c1541_iec_data_o(0);
-	drv_clk_in  <= c1541_iec_clk_i and c1541_iec_clk_o(0);
-	drv_fclk_in <= c1541_iec_fclk_i and drv_fclk_o;
+	-- Chameleon IEC socket: the C64/C128 side drives it; the internal drive stays off it
+	ext_en     <= status(49);
+	IEC_ATN_O  <= c64_iec_atn_o  or not ext_en;
+	IEC_CLK_O  <= c64_iec_clk_o  or not ext_en;
+	IEC_DATA_O <= c64_iec_data_o or not ext_en;
+	IEC_SRQ_O  <= c64_iec_srq_o  or not ext_en;
+	drv_data_in <= c1541_iec_data_i and c1541_iec_data_o(0) and ext_data_s(1);
+	drv_clk_in  <= c1541_iec_clk_i and c1541_iec_clk_o(0) and ext_clk_s(1);
+	drv_fclk_in <= c1541_iec_fclk_i and drv_fclk_o and ext_srq_s(1);
 	drv_en  <= '0' when st_drive(0)(1) = '1' or (st_drive(0)(0) = '1' and sd_mount = '0') else '1';
 	drv_ds  <= '1' when unsigned(sd_size) >= 349696 else '0';   -- D71 (with or without error info)
 	drv_g64 <= '1' when ioctl_index(7 downto 6) = "01" else '0'; -- extension 1 of D64G64D71
@@ -1967,8 +1989,8 @@ begin
 		if rising_edge(clk_c64) then
 			c64_iec_data_i_r2 <= c64_iec_data_i_r;
 			c64_iec_clk_i_r2 <= c64_iec_clk_i_r;
-			c64_iec_data_i <= c64_iec_data_i_r2;
-			c64_iec_clk_i <= c64_iec_clk_i_r2;
+			c64_iec_data_i <= c64_iec_data_i_r2 and ext_data_s(1);
+			c64_iec_clk_i <= c64_iec_clk_i_r2 and ext_clk_s(1);
 		end if;
 	end process;
 
@@ -2013,6 +2035,7 @@ begin
 		enable => drv_en,
 
 		drv_mode => drv_mode,
+		drv_num  => status(48 downto 47),
 		ph2_r    => drv_ph2_r,
 		ph2_f    => drv_ph2_f,
 

@@ -21,6 +21,7 @@ module c1571_logic
 	input        clk,
 	input        reset,
 	input  [1:0] drv_mode,      // 00: 1541, 10: 1571
+	input  [1:0] drv_num,       // device number - 8 (VIA1 PB5/PB6 jumpers)
 
 	input  [1:0] ph2_r,         // [0] 1 MHz, [1] 2 MHz
 	input  [1:0] ph2_f,
@@ -218,7 +219,7 @@ iecdrv_via6522 via1
 
 	.port_b_o(via1_pb_o),
 	.port_b_t(via1_pb_oe),
-	.port_b_i({~iec_atn_in, 2'b00, 2'b11, ~iec_clk_in, 1'b1, ~iec_data_in} & (via1_pb_o | ~via1_pb_oe)),
+	.port_b_i({~iec_atn_in, drv_num, 2'b11, ~iec_clk_in, 1'b1, ~iec_data_in} & (via1_pb_o | ~via1_pb_oe)),
 
 	.ca1_i(~iec_atn_in),
 

@@ -215,6 +215,9 @@ architecture rtl of chameleon64_top is
 	signal iec_atn_out_r : std_logic;
 	signal iec_dat_out_r : std_logic;
 	signal iec_clk_out_r : std_logic;
+	signal iec_srq_in : std_logic;
+	signal iec_srq_out : std_logic;
+	signal iec_srq_out_r : std_logic;
 
 -- real C64 bus
 	signal phi_end_1 : std_logic;
@@ -306,6 +309,7 @@ rtc_cs<='0';
 			iec_clk_out_r<=iec_clk_out;
 			iec_dat_out_r<=iec_dat_out;
 			iec_atn_out_r<=iec_atn_out;
+			iec_srq_out_r<=iec_srq_out;
 		end if;
 	end process;
 
@@ -410,11 +414,11 @@ rtc_cs<='0';
 		iec_atn_out => iec_atn_out_r,
 		iec_dat_out => iec_dat_out_r,
 		iec_clk_out => iec_clk_out_r,
---			iec_srq_out : in std_logic := '1';
+		iec_srq_out => iec_srq_out_r,
 		iec_atn_in => iec_atn_in,
 		iec_dat_in => iec_dat_in,
-		iec_clk_in => iec_clk_in
---			iec_srq_in => iec_srq_in	
+		iec_clk_in => iec_clk_in,
+		iec_srq_in => iec_srq_in
 	);
 
 	rs232_rxd <= '1';
@@ -571,6 +575,13 @@ rtc_cs<='0';
 		BUS_KEYS => bus_keys,
 		BUS_JOY1 => bus_joy1,
 		BUS_JOY2 => bus_joy2,
+		IEC_ATN_O => iec_atn_out,
+		IEC_CLK_O => iec_clk_out,
+		IEC_DATA_O => iec_dat_out,
+		IEC_SRQ_O => iec_srq_out,
+		IEC_CLK_I => iec_clk_in,
+		IEC_DATA_I => iec_dat_in,
+		IEC_SRQ_I => iec_srq_in,
 		DBG_REQ => usb_req,
 		DBG_WE => usb_we,
 		DBG_ADDR => std_logic_vector(usb_a),
@@ -689,9 +700,9 @@ rtc_cs<='0';
 	led_red <= not guest_led;
 
 	-- Safe defaults if we haven't connected the IEC signals.
-	iec_atn_out<='1';
-	iec_dat_out<='1';
-	iec_clk_out<='1';
+--	iec_atn_out<='1';  -- now driven by the guest (Chameleon IEC socket option)
+--	iec_dat_out<='1';
+--	iec_clk_out<='1';
 	
 	-- invert sync for Chameleon V1 hardware
 	

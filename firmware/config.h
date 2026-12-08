@@ -24,7 +24,7 @@
 #define CONFIG_STATUSWORD_64BIT /* Palette (bits 33-35) and Mouse Type (bit 32) */
 
 /* Automatically close OSD on toggle menu items (generally reset) */
-#undef CONFIG_AUTOCLOSE_OSD
+#define CONFIG_AUTOCLOSE_OSD
 
 /* If this is defined, DeMiSTify will look for a file called "15KHZ.CFG", and if found,
 disable the scandoubler. */

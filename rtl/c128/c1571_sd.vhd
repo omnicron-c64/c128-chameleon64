@@ -20,6 +20,7 @@ port(
 	enable : in std_logic := '1';   -- 0: drive off the bus (held in reset)
 
 	drv_mode : in std_logic_vector(1 downto 0);  -- "10" 1571, "00" 1541
+	drv_num  : in std_logic_vector(1 downto 0) := "00";  -- device number - 8
 	ph2_r    : in std_logic_vector(1 downto 0);  -- clk domain: [0] 1 MHz, [1] 2 MHz
 	ph2_f    : in std_logic_vector(1 downto 0);
 
@@ -123,6 +124,7 @@ component c1571_logic port
 		clk          : in  std_logic;
 		reset        : in  std_logic;
 		drv_mode     : in  std_logic_vector(1 downto 0);
+		drv_num      : in  std_logic_vector(1 downto 0);
 		ph2_r        : in  std_logic_vector(1 downto 0);
 		ph2_f        : in  std_logic_vector(1 downto 0);
 		act          : out std_logic;
@@ -212,6 +214,7 @@ port map
 	clk          => clk,
 	reset        => d_reset_s(1),
 	drv_mode     => drv_mode,
+	drv_num      => drv_num,
 	ph2_r        => ph2_r,
 	ph2_f        => ph2_f,
 	act          => d_act,
