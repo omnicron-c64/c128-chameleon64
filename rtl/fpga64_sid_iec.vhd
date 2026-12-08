@@ -78,6 +78,11 @@ entity fpga64_sid_iec is
 		idle0       : out std_logic;
 		idle        : out std_logic;
 		drvCycle    : out std_logic; -- SDRAM slots for the 1541 ROM fetch
+		drvPh2R     : out std_logic_vector(1 downto 0); -- drive ph2 enables, [0] 1 MHz, [1] 2 MHz,
+		drvPh2F     : out std_logic_vector(1 downto 0); -- placed so ROM fetches land in time
+		iec_srq_o   : out std_logic;  -- C128 fast serial clock (line level)
+		iec_srq_i   : in  std_logic := '1';
+		dbgFs       : out std_logic_vector(23 downto 0);  -- fast serial: counts, lines, SRQ edges
 		c64Slot     : out std_logic; -- SDRAM slots the C64 side (CPU/VIC/cartridge) may use
 		dbgCpuAddr  : out unsigned(15 downto 0); -- USB debug: CPU address bus
 		dbgCpuIo    : out unsigned(7 downto 0);  -- USB debug: 6510 port ($01)
@@ -368,6 +373,16 @@ architecture rtl of fpga64_sid_iec is
 	signal vdc_fcnt: unsigned(20 downto 0) := (others => '0');
 	signal vdc_ok: std_logic := '0';
 	signal vdc_sel: std_logic;
+	signal fsdir: std_logic;
+	signal fs_icr: unsigned(7 downto 0);
+	signal fs_en, fs_din, fs_srqin: std_logic;
+	signal fs_dbg: std_logic_vector(7 downto 0);
+	signal fs_srq_d: std_logic := '1';
+	signal fs_srq_cnt: unsigned(7 downto 0) := (others => '0');
+	signal fs_sp, fs_cnt, fs_flag, fs_irq, fs_irq_n, fs_wr, fs_rd, fs_tick: std_logic;
+	signal fs_sdr: unsigned(7 downto 0);
+	signal iec_data_lvl, iec_srq_lvl: std_logic;
+	signal drv_r, drv_f: std_logic_vector(1 downto 0) := "00";
 
 	signal cs_vic: std_logic;
 	signal cs_sid: std_logic;
@@ -918,6 +933,8 @@ begin
 	sidDataBus <= ext_q when ext_bus = '1' and cs_sid = '1' else unsigned(sid_do);
 	-- CIA 1 ports also see the PS/2 keyboard (matrix against the mirrored columns)
 	cia1DoBus  <= X"FF" when ext_scan_s(1) = '1' and busAddr(3 downto 1) = "000" else
+	              fs_sdr when c128_n = '0' and busAddr(3 downto 0) = X"C" else
+	              (ext_q or fs_icr) when c128_n = '0' and busAddr(3 downto 0) = X"D" else
 	              ext_q and unsigned(cia1_pai) when busAddr(3 downto 0) = X"0" else
 	              (ext_q or unsigned(cmb_supp)) and unsigned(cia1_pbi) when busAddr(3 downto 0) = X"1" else ext_q;
 	cia2DoBus  <= (ext_q(7) and cia2_pai(7)) & (ext_q(6) and cia2_pai(6)) & ext_q(5 downto 0)
@@ -1157,7 +1174,7 @@ begin
 		gamei   => game,
 		gameo   => open,
 		fsdiri  => '1',
-		fsdiro  => open,
+		fsdiro  => fsdir,
 		c128_n  => c128_n,
 		z80_n   => open,
 		rombank => mmu_rombank,
@@ -1623,7 +1640,66 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 		end if;
 	end process;
 
-	iec_data_o <= not cia2_pao(5);
+	-- C128 fast serial (FSDIR = 1): CIA 1's SP drives DATA, its CNT drives SRQ
+	iec_data_lvl <= not cia2_pao(5) and (not fsdir or fs_sp);
+	iec_srq_lvl  <= not fsdir or fs_cnt;
+	iec_data_o <= iec_data_lvl;
+	iec_srq_o  <= iec_srq_lvl;
+
+	fs_icr <= fs_irq & "000" & fs_flag & "000";
+	fs_en <= not c128_n;
+	fs_din <= iec_data_i and iec_data_lvl;
+	fs_srqin <= iec_srq_i and iec_srq_lvl;
+	fs_tick <= '1' when sysCycle = CYCLE_CPUF else '0';
+	fs_wr <= '1' when pulseWrRam = '1' and phi0_cpu = '1' and cs_cia1 = '1' else '0';
+	fs_rd <= '1' when enableCpu = '1' and cs_cia1 = '1' and busWe = '0' and busAddr(3 downto 0) = X"D" and
+	                  baLoc = '1' and dma_n = '1' else '0';
+	fastser: entity work.c128_fastser
+		port map (
+			clk => clk32,
+			reset => reset,
+			enable => fs_en,
+			tick => fs_tick,
+			wr => fs_wr,
+			rd_icr => fs_rd,
+			addr => busAddr(3 downto 0),
+			di => busDo,
+			data_in => fs_din,
+			srq_in => fs_srqin,
+			sp_out => fs_sp,
+			cnt_out => fs_cnt,
+			out_mode => open,
+			sdr => fs_sdr,
+			sp_flag => fs_flag,
+			sp_irq => fs_irq,
+			irq_n => fs_irq_n,
+			dbg => fs_dbg
+		);
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			fs_srq_d <= fs_srqin;
+			if fs_srq_d = '1' and fs_srqin = '0' then
+				fs_srq_cnt <= fs_srq_cnt + 1;
+			end if;
+		end if;
+	end process;
+	dbgFs <= fs_dbg & iec_data_lvl & iec_srq_lvl & fsdir & iec_data_i & iec_srq_i & fs_flag & fs_irq & c128_n & std_logic_vector(fs_srq_cnt);
+
+	-- 1571 drive clock enables, locked to the C64 cycle: the CPU latches on tick 6
+	-- (and 22 at 2 MHz), its new ROM address is fetched in the CPU0-2 (IDLE0-2)
+	-- drvCycle window and the byte is back well before the next tick 22 (6).
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			drv_f <= "00"; drv_r <= "00";
+			if sysCycle = CYCLE_IDLE6 then drv_f <= "11"; end if;
+			if sysCycle = CYCLE_CPU6  then drv_f(1) <= '1'; drv_r(0) <= '1'; end if;
+			if sysCycle = CYCLE_VIC2 or sysCycle = CYCLE_CPUE then drv_r(1) <= '1'; end if;
+		end if;
+	end process;
+	drvPh2R <= drv_r;
+	drvPh2F <= drv_f;
 	iec_clk_o <= not cia2_pao(4);
 	iec_atn_o <= not cia2_pao(3);
 	-- Kawari DMA VMEM->DRAM: the VIC writes its data bus to RAM in its own cycle
@@ -1733,7 +1809,7 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 -- -----------------------------------------------------------------------
 	-- on the real bus the shadow CIAs' interrupts are ignored: the real /IRQ and /NMI
 	-- lines carry CIA 1, CIA 2 and the Restore key
-	irqLoc <= irq_cia1 and irq_vic and irq_n when ext_bus = '0' else ext_irq_s(1) and irq_vic and irq_n;
+	irqLoc <= irq_cia1 and irq_vic and irq_n and fs_irq_n when ext_bus = '0' else ext_irq_s(1) and irq_vic and irq_n and fs_irq_n;
 	nmiLoc <= irq_cia2 and nmi_n when ext_bus = '0' else ext_nmi_s(1) and nmi_n;
 	freeze_key <= restore_key;
 

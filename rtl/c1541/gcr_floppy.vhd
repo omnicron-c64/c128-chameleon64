@@ -29,6 +29,7 @@ port(
 	byte_n : out std_logic;                      -- byte ready
 	
 	track_num   : in  std_logic_vector(5 downto 0);
+	hdr_side    : in  std_logic := '0';                -- 1571 side 1: header track = track + 35
 	id1         : in  std_logic_vector(7 downto 0);
 	id2         : in  std_logic_vector(7 downto 0);
 	raw_freq    : in  std_logic_vector(1 downto 0);
@@ -100,6 +101,8 @@ signal gcr_lut : gcr_array :=
 	 "10110","10111","01111","10101");
 	 
 signal sector_max : std_logic_vector(4 downto 0);
+signal hdr_track  : std_logic_vector(7 downto 0);
+signal trk8       : std_logic_vector(7 downto 0);
 
 signal gcr_byte_out   : std_logic_vector(7 downto 0);
 signal gcr_bit_out    : std_logic;
@@ -128,9 +131,9 @@ dbg_sector <= sector;
 with byte_cnt select
   data_header <= 
 		X"08"                          when "000000000",
-	  "00"&track_num xor "000"&sector xor id1 xor id2 when "000000001",
+	  hdr_track xor "000"&sector xor id1 xor id2 when "000000001",
 	  "000"&sector                    when "000000010",
-	  "00"&track_num                  when "000000011",
+	  hdr_track                       when "000000011",
 	  id2                             when "000000100",
 	  id1                             when "000000101",
 	  X"0F"                           when others;
@@ -159,6 +162,9 @@ with byte_cnt select
 	
 with state select
 	data <= data_header when '0', data_body when others;
+
+trk8 <= "00" & track_num;
+hdr_track <= trk8 + 35 when hdr_side = '1' else trk8;
 
 with nibble select
 	gcr_nibble <=

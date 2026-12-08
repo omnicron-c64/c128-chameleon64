@@ -40,6 +40,8 @@ module mist_sd_card
 	input         change,
 	input         mount,
 	input         g64,
+	input         ds,      // double sided image (D71): side 1 follows side 0
+	input         side,
 	input   [6:0] track,
 
 	input  [12:0] ram_addr,
@@ -81,6 +83,23 @@ reg         new_disk;
 wire  [6:0] new_track = new_disk ? raw ? 7'b1111111 : {6'h12, 1'b0} : track;
 
 reg   [8:0] sector_offset;
+reg         cur_side = 0;
+wire        eside = side & ds & ~raw;
+
+// first 256-byte sector of a track in the image, and the 512-byte blocks it spans
+function [10:0] tstart(input [5:0] t, input s);
+	tstart = {1'b0, start_sectors[t]} + (s ? 11'd683 : 11'd0);
+endfunction
+function [4:0] tlbas(input [5:0] t, input s);
+	reg [10:0] a, b;
+	a = tstart(t, s);
+	b = a + {1'b0, start_sectors[t+1'd1] - start_sectors[t]} - 1'd1;
+	tlbas = b[10:1] - a[10:1] + 1'd1;
+endfunction
+wire  [5:0] ld_t = new_disk ? 6'd18 : track[6:1];
+wire        ld_s = new_disk ? 1'b0 : eside;
+wire [10:0] ld_start = tstart(ld_t, ld_s);
+wire  [4:0] ld_lbas = tlbas(ld_t, ld_s);
 
 always @(posedge clk) begin
 	reg old_ack;
@@ -146,7 +165,7 @@ always @(posedge clk) begin
 	else
 	if(busy) begin
 		// BAM offset A2 and A3 -> header ID1,ID2
-		if(!raw && cur_track == {5'h12, 1'b0} && !saving && sd_buff_wr) begin
+		if(!raw && cur_track == {5'h12, 1'b0} && !cur_side && !saving && sd_buff_wr) begin
 			if (sd_buff_addr == 17'h1a2) id1 <= sd_buff_dout;
 			else if (sd_buff_addr == 17'h1a3) id2 <= sd_buff_dout;
 		end
@@ -176,17 +195,18 @@ always @(posedge clk) begin
 		end
 
 		if(old_ack && ~sd_ack) begin
-			if(saving && ((cur_track[6:1] != track[6:1]) || (raw && cur_track[0] != track[0]))) begin
+			if(saving && ((cur_track[6:1] != track[6:1]) || (raw && cur_track[0] != track[0]) || cur_side != eside)) begin
 				saving <= 0;
 				cur_track <= track;
+				cur_side <= eside;
 				if (raw) begin
 					g64_track_idx <= track;
 					g64_rd <= 1;
 				end
 				else begin
-					sector_offset <= { start_sectors[track[6:1]][0], 8'd0 } ;
-					lba <= start_sectors[track[6:1]][9:1];
-					track_lbas <= (start_sectors[track[6:1]+1'd1] - start_sectors[track[6:1]] + 1'd1) >> 1'd1;
+					sector_offset <= { ld_start[0], 8'd0 } ;
+					lba <= ld_start[10:1];
+					track_lbas <= ld_lbas;
 					sd_rd <= 1;
 				end
 			end
@@ -207,16 +227,17 @@ always @(posedge clk) begin
 			end
 			else begin
 				saving <= 1;
-				lba <= start_sectors[cur_track[6:1]][9:1];
+				lba <= tstart(cur_track[6:1], cur_side) >> 1;
 				sd_wr <= 1;
 				busy <= 1;
 			end
 		end
 		else
-		if((cur_track[6:1] != track[6:1]) || (raw && cur_track[0] != track[0]) || new_disk) begin
+		if((cur_track[6:1] != track[6:1]) || (raw && cur_track[0] != track[0]) || cur_side != eside || new_disk) begin
 			saving <= 0;
 			new_disk <= 0;
 			cur_track <= new_track;
+			cur_side <= ld_s;
 			if (raw) begin
 				// G64 support
 				if (new_disk) begin
@@ -232,9 +253,9 @@ always @(posedge clk) begin
 				end
 			end
 			else begin
-				sector_offset <= { start_sectors[new_track[6:1]][0], 8'd0 } ;
-				lba <= start_sectors[new_track[6:1]][9:1];
-				track_lbas <= (start_sectors[new_track[6:1]+1'd1] - start_sectors[new_track[6:1]] + 1'd1) >> 1'd1;
+				sector_offset <= { ld_start[0], 8'd0 } ;
+				lba <= ld_start[10:1];
+				track_lbas <= ld_lbas;
 				sd_rd <= 1;
 				busy <= 1;
 			end

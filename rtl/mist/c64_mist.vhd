@@ -209,10 +209,10 @@ begin
 end function;
 
 function MT1541 return string is
-variable s: string(1 to DRIVE_N*25);
+variable s: string(1 to DRIVE_N*28);
 begin
 	for i in 0 to DRIVE_N-1 loop
-		s(i*25+1 to i*25+25):="S"&character'val(i+48)&"U,D64G64,Mount Drive "&character'val(i+56)&";";
+		s(i*28+1 to i*28+28):="S"&character'val(i+48)&"U,D64G64D71,Mount Drive "&character'val(i+56)&";";
 	end loop;
 	return s;
 end function;
@@ -248,6 +248,7 @@ constant CONF_STR : string :=
 	"P3OST,Mouse,Off,Port 1,Port 2;"&
 	"P3OW,Mouse Type,1351,Neos;"&
 	ST1541&
+	"P3Ok,Drive 8 type,1571,1541;"&
 	"P3OG,Disk Write,Enable,Disable;"&
 	"P3OQR,Userport,4-player IF,UART,UP9600;"&
 	"P3O4,CIA Model,6256,8521;"&
@@ -423,6 +424,7 @@ end component progressbar;
 	-- sdram layout 
 	constant C64_MEM_START : std_logic_vector(23 downto 0) := X"000000"; -- normal C64 RAM
 	constant C64_ROM_START : std_logic_vector(23 downto 0) := X"0F0000"; -- kernal/basic ROM
+	constant C1571_ROM_START : std_logic_vector(23 downto 0) := X"106000"; -- 1571 DOS, C128.ROM offset $16000
 	constant CRT_MEM_START : std_logic_vector(23 downto 0) := X"200000"; -- cartridges
 	constant TAP_MEM_START : std_logic_vector(23 downto 0) := X"400000"; -- .tap files
 
@@ -510,8 +512,21 @@ end component progressbar;
 	signal drv_mtr        : std_logic_vector(DRIVE_N-1 downto 0) := (others => '0');
 	signal drv_mtr_s      : std_logic_vector(1 downto 0) := "00";
 	signal drv_cycleD     : std_logic := '0';
-	signal drv_rom_a      : std_logic_vector(13 downto 0);
-	signal drv_a_s1, drv_a_s2, drv_a_coh, drv_fetch_a : std_logic_vector(13 downto 0) := (others => '0');
+	signal drv_rom_a      : std_logic_vector(14 downto 0);
+	signal drv_fetch_a    : std_logic_vector(14 downto 0) := (others => '0');
+	signal drv_ph2_r, drv_ph2_f : std_logic_vector(1 downto 0);
+	signal drv_mode       : std_logic_vector(1 downto 0);
+	signal drv_mhz2       : std_logic;
+	signal c64_iec_srq_o  : std_logic;
+	signal c64_iec_srq_i  : std_logic := '1';
+	signal drv_ds         : std_logic;
+	signal drv_en         : std_logic;
+	signal dbg_fs         : std_logic_vector(23 downto 0);
+	signal dbg_drv        : std_logic_vector(23 downto 0);
+	signal dbg_trk        : std_logic_vector(7 downto 0);
+	signal dbg_dfclk_cnt  : unsigned(7 downto 0) := (others => '0');
+	signal dbg_dfclk_d    : std_logic := '1';
+	signal drv_g64        : std_logic;
 	signal drv_data       : std_logic_vector(7 downto 0) := (others => '1');
 	signal drv_tgl        : std_logic := '0';
 	signal drv_tgl_s      : std_logic_vector(2 downto 0) := (others => '0');
@@ -1226,36 +1241,22 @@ begin
 
 	c1541rom_wr <= '0'; -- 1541 ROM is loaded into SDRAM with the boot ROM
 
-	-- 1541 ROM fetch: address into clk_c64 (coherence check), SDRAM read in
-	-- drv_cycle slots, data back to clk32 via a toggle handshake.
+	-- Drive ROM fetch: the drive runs on clk_c64 with its ph2 enables placed by
+	-- fpga64_sid_iec, so the address is steady before each drv_cycle window and the
+	-- byte is back before the drive CPU's next cycle (also at 2 MHz).
 	process(clk_c64)
 	begin
 		if rising_edge(clk_c64) then
-			drv_a_s1 <= drv_rom_a;
-			drv_a_s2 <= drv_a_s1;
-			if drv_a_s1 = drv_a_s2 then
-				drv_a_coh <= drv_a_s2;
-			end if;
 			drv_cycleD <= drv_cycle;
 			if drv_cycle = '0' then
-				drv_fetch_a <= drv_a_coh;
+				drv_fetch_a <= drv_rom_a;
 			end if;
 			if drv_cycle = '0' and drv_cycleD = '1' then
-				drv_data <= sdram_data_out(7 downto 0);
-				drv_tgl <= not drv_tgl;
+				drv_rom_q <= sdram_data_out(7 downto 0);
 			end if;
 		end if;
 	end process;
-
-	process(clk32)
-	begin
-		if rising_edge(clk32) then
-			drv_tgl_s <= drv_tgl_s(1 downto 0) & drv_tgl;
-			if drv_tgl_s(2) /= drv_tgl_s(1) then
-				drv_rom_q <= drv_data;
-			end if;
-		end if;
-	end process;
+	drv_mode <= "00" when status(46) = '1' else "10";
 
 	-- keep the drive in reset until its ROM is in SDRAM
 	c1541_reset_x <= '1' when c1541_reset = '1' or rom_loaded = '0' or
@@ -1452,7 +1453,8 @@ begin
 	);
 
 	-- sdram
-	sdram_addr <= std_logic_vector(unsigned(C1541_ROM_START) + unsigned(drv_fetch_a)) when drv_cycle = '1' else
+	sdram_addr <= std_logic_vector(unsigned(C1541_ROM_START) + unsigned(drv_fetch_a(13 downto 0))) when drv_cycle = '1' and drv_mode = "00" else
+	              std_logic_vector(unsigned(C1571_ROM_START) + unsigned(drv_fetch_a)) when drv_cycle = '1' else
 	              std_logic_vector(unsigned(C64_ROM_START) + c64_rom_addr) when mist_cycle = '0' and rom_ce = '0' else
 	              c64_addr_temp when mist_cycle='0' else
 	              reu_ram_addr when reu_cycle='1' and reu_ram_ce='1' else
@@ -1616,6 +1618,11 @@ begin
 		idle0 => idle0, -- first set of idle cycles
 		idle => idle, -- second set of idle cycles (for refresh)
 		drvCycle => drv_cycle,
+		drvPh2R  => drv_ph2_r,
+		drvPh2F  => drv_ph2_f,
+		iec_srq_o => c64_iec_srq_o,
+		iec_srq_i => c64_iec_srq_i,
+		dbgFs     => dbg_fs,
 		c64Slot  => c64_slot,
 		dbgCpuAddr => dbg_cpu_addr,
 		dbgCpuIo => dbg_cpu_io,
@@ -1919,19 +1926,42 @@ begin
 		signal spl_idx, spl_total : unsigned(7 downto 0) := (others => '0');
 		signal spl_base           : unsigned(31 downto 0) := (others => '0');
 		signal led_disk           : std_logic_vector(DRIVE_N-1 downto 0);
+		signal c1541_iec_fclk_i_r, c1541_iec_fclk_i : std_logic := '1';
+		signal drv_fclk_o         : std_logic := '1';
+		signal c64_srq_r, c64_srq_r2 : std_logic := '1';
+		signal drv_data_in, drv_clk_in, drv_fclk_in : std_logic;
 	begin
 
 	-- synchronizers
-	process(clk32) begin
-		if rising_edge(clk32) then
+	-- (the drive logic runs on clk_c64 too; two stages each way as before)
+	process(clk_c64) begin
+		if rising_edge(clk_c64) then
 			c1541_iec_atn_i_r  <= c64_iec_atn_o;
 			c1541_iec_data_i_r <= c64_iec_data_o;
 			c1541_iec_clk_i_r  <= c64_iec_clk_o;
+			c1541_iec_fclk_i_r <= c64_iec_srq_o;
 			c1541_iec_atn_i  <= c1541_iec_atn_i_r;
 			c1541_iec_data_i <= c1541_iec_data_i_r;
 			c1541_iec_clk_i  <= c1541_iec_clk_i_r;
+			c1541_iec_fclk_i <= c1541_iec_fclk_i_r;
+			c64_srq_r  <= drv_fclk_o;
+			c64_srq_r2 <= c64_srq_r;
+			c64_iec_srq_i <= c64_srq_r2;
 		end if;
 	end process;
+	-- the drive also sees its own outputs on the bus (wired AND)
+	process(clk_c64) begin
+		if rising_edge(clk_c64) then
+			dbg_dfclk_d <= drv_fclk_o;
+			if dbg_dfclk_d = '1' and drv_fclk_o = '0' then dbg_dfclk_cnt <= dbg_dfclk_cnt + 1; end if;
+		end if;
+	end process;
+	drv_data_in <= c1541_iec_data_i and c1541_iec_data_o(0);
+	drv_clk_in  <= c1541_iec_clk_i and c1541_iec_clk_o(0);
+	drv_fclk_in <= c1541_iec_fclk_i and drv_fclk_o;
+	drv_en  <= '0' when st_drive(0)(1) = '1' or (st_drive(0)(0) = '1' and sd_mount = '0') else '1';
+	drv_ds  <= '1' when unsigned(sd_size) >= 349696 else '0';   -- D71 (with or without error info)
+	drv_g64 <= '1' when ioctl_index(7 downto 6) = "01" else '0'; -- extension 1 of D64G64D71
 
 	process(clk_c64) begin
 		if rising_edge(clk_c64) then
@@ -1974,34 +2004,31 @@ begin
 
 	g_c1541: for i in 0 to DRIVE_N-1 generate
 
-	c1541_sd_inst : entity work.c1541_sd
+	c1571_sd_inst : entity work.c1571_sd
 	port map
 	(
 		clk32 => clk32,
+		clk   => clk_c64,
 		reset => c1541_reset_x,
-		enable => st_drive(i),
-		ds => std_logic_vector(to_unsigned(i,2)),
+		enable => drv_en,
 
-		c1541rom_clk => clk_c64,
-		c1541rom_addr => ioctl_addr(13 downto 0),
-		c1541rom_data => ioctl_data,
-		c1541rom_wr => c1541rom_wr,
-		c1541rom_ext_addr => drv_rom_a,   -- DRIVE_N = 1 only
-		c1541rom_ext_data => drv_rom_q,
+		drv_mode => drv_mode,
+		ph2_r    => drv_ph2_r,
+		ph2_f    => drv_ph2_f,
 
 		disk_change => sd_change(i),
 		disk_mount => sd_mount,
-		disk_num  => (others => '0'), -- always 0 on MiST, the image is selected by the OSD menu
 		disk_readonly => disk_readonly,
-		disk_g64 => ioctl_index(6),
+		disk_g64 => drv_g64,
+		disk_ds  => drv_ds,
 
 		iec_atn_i  => c1541_iec_atn_i,
-		iec_data_i => c1541_iec_data_i,
-		iec_clk_i  => c1541_iec_clk_i,
-
-		--iec_atn_o  => c1541_iec_atn_o,
+		iec_data_i => drv_data_in,
+		iec_clk_i  => drv_clk_in,
+		iec_fclk_i => drv_fclk_in,
 		iec_data_o => c1541_iec_data_o(i),
 		iec_clk_o  => c1541_iec_clk_o(i),
+		iec_fclk_o => drv_fclk_o,
 
 		sd_lba => drv_lba,      -- via sector splitter (DRIVE_N = 1)
 		sd_cnt => drv_cnt,
@@ -2013,8 +2040,14 @@ begin
 		sd_buff_din  => sd_buff_dins(i),
 		sd_buff_wr   => sd_buff_wr,
 
+		rom_addr => drv_rom_a,  -- DRIVE_N = 1 only
+		rom_data => drv_rom_q,
+
+		led => led_disk(i),
 		dbg_mtr => drv_mtr(i),
-		led => led_disk(i)
+		dbg_mhz2 => drv_mhz2,
+		dbg_drv  => dbg_drv,
+		dbg_trk  => dbg_trk
 	);
 	end generate;
 
@@ -2144,6 +2177,22 @@ begin
 							dbg_rd <= dbg_vdc(31 downto 24);   -- VDC reads served after 12 clocks
 						elsif DBG_ADDR(7 downto 0) = x"2C" then
 							dbg_rd <= std_logic_vector(dbg_mmu);   -- C128: c128_n, iosel, cpuBank(2), rombank(2), 2 MHz, caps_n
+						elsif DBG_ADDR(7 downto 0) = x"40" then
+							dbg_rd <= dbg_drv(23 downto 16);   -- 1571 CPU address lo
+						elsif DBG_ADDR(7 downto 0) = x"41" then
+							dbg_rd <= dbg_drv(15 downto 8);    -- 1571 CPU address hi
+						elsif DBG_ADDR(7 downto 0) = x"42" then
+							dbg_rd <= dbg_drv(7 downto 0);     -- mhz2, fser_dir, side, mode, mtr, byte_n, sync_n, irq_n
+						elsif DBG_ADDR(7 downto 0) = x"43" then
+							dbg_rd <= dbg_trk;                 -- side, half track
+						elsif DBG_ADDR(7 downto 0) = x"44" then
+							dbg_rd <= dbg_fs(23 downto 16);    -- C128 fast bytes in (4), out (4)
+						elsif DBG_ADDR(7 downto 0) = x"45" then
+							dbg_rd <= dbg_fs(15 downto 8);     -- data, srq out, fsdir, data in, srq in, flag, irq, c128_n
+						elsif DBG_ADDR(7 downto 0) = x"46" then
+							dbg_rd <= dbg_fs(7 downto 0);      -- SRQ bus falling edges (C128 side)
+						elsif DBG_ADDR(7 downto 0) = x"47" then
+							dbg_rd <= std_logic_vector(dbg_dfclk_cnt);   -- drive fclk out falling edges
 						elsif DBG_ADDR(7 downto 0) = x"3D" then
 							dbg_rd <= vram_misalign;   -- SDRAM accesses that started off a slot boundary
 						elsif DBG_ADDR(7 downto 0) = x"20" then
