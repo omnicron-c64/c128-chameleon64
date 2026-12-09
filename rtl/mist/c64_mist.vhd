@@ -472,6 +472,7 @@ end component progressbar;
 	signal phi: std_logic;
 	signal c1541_reset: std_logic;
 	signal c1541_reset_x: std_logic;
+	signal drv_cfg_d: std_logic_vector(2 downto 0) := "000";   -- drive ID (48:47) and type (46), last seen
 	-- 1541 ROM in SDRAM
 	constant C1541_ROM_START : std_logic_vector(23 downto 0) := X"0F4000";
 	signal drv_cycle      : std_logic;
@@ -536,6 +537,8 @@ end component progressbar;
 	signal dbg_drv        : std_logic_vector(23 downto 0);
 	signal dbg_trk        : std_logic_vector(7 downto 0);
 	signal dbg_dfclk_cnt  : unsigned(7 downto 0) := (others => '0');
+	signal echo_clk_n, echo_dat_n, echo_clk, echo_dat : unsigned(7 downto 0) := (others => '0');
+	signal echo_clk_run, echo_dat_run : std_logic := '0';
 	signal dbg_dfclk_d    : std_logic := '1';
 	signal drv_g64        : std_logic;
 	signal drv_data       : std_logic_vector(7 downto 0) := (others => '1');
@@ -835,6 +838,7 @@ end component progressbar;
 	signal cart_c128crt     : std_logic := '0';
 	signal ifrom_ok         : std_logic := '0';
 	signal cart_ext         : std_logic;
+	signal cart_io_sdram    : std_logic;
 	signal cart_blk_len     : std_logic_vector(31 downto 0);	
 	signal cart_hdr_cnt     : std_logic_vector(3 downto 0);
 	signal erase_cartram    : std_logic := '0';
@@ -1029,7 +1033,6 @@ begin
 	c64_addr_temp <= cart_addr when cart_sel = '1' else
 	                 std_logic_vector(unsigned(IFROM_START) + unsigned(c64_addr(14 downto 0))) when cart_ifrom = '1' else
 	                 "000000" & c64_bank & c64_addr;   -- C128: bank 1 at $010000
-	ioE_rom       <= '0';
 	cart_ext      <= cart_attached and cart_c128crt;
 
 	cart : entity work.cart_slim
@@ -1056,9 +1059,14 @@ begin
 		bank_laddr => cart_bank_laddr,
 		bank_size  => cart_bank_size,
 		load_addr  => ioctl_load_addr,
+		freeze_n   => C64_FREEZE_N,
+		nmi        => nmi,
+		nmi_ack    => nmi_ack,
 		exrom      => exrom,
 		game       => game,
+		ioe_rom    => ioE_rom,
 		iof_rom    => ioF_rom,
+		io_sdram   => cart_io_sdram,
 		dout       => cart_data_out,
 		oe         => cart_data_oe,
 		sel        => cart_sel,
@@ -1066,7 +1074,6 @@ begin
 	);
 	max_ram       <= '0';
 	ext_sid_cs    <= '0';
-	nmi           <= '0';
 
 	-- MIDI removed: the Chameleon has no MIDI/UART pins to drive
 	midi_data  <= x"FF";
@@ -1679,6 +1686,7 @@ begin
 		CPU_hasbus => CPU_hasbus,		
 		ioE_rom => ioE_rom or midi_oe,
 		ioF_rom => ioF_rom or reu_oe or uci_oe,
+		io_sdram => cart_io_sdram,
 		ext_sid_cs => ext_sid_cs,
 		max_ram => max_ram,
 		irq_n => reu_irq_n and midi_irq_n,
@@ -1981,8 +1989,14 @@ begin
 		if reset_n = '0' then
 			reset_cnt := 100000;
 		elsif rising_edge(clk_c64) then
+			-- a new drive ID or type in the OSD resets the drive, so it takes effect
+			-- at once (the DOS reads its device number only at reset)
+			drv_cfg_d <= status(48 downto 46);
 			if reset_cnt /= 0 then
 				reset_cnt := reset_cnt - 1;
+			end if;
+			if drv_cfg_d /= status(48 downto 46) then
+				reset_cnt := 100000;
 			end if;
 		end if;
 
@@ -2022,7 +2036,7 @@ begin
 		signal drv_fclk_o         : std_logic := '1';
 		signal c64_srq_r, c64_srq_r2 : std_logic := '1';
 		signal drv_data_in, drv_clk_in, drv_fclk_in : std_logic;
-		signal ext_en : std_logic;
+		signal ext_en, drv_on_ext : std_logic;
 		signal ext_clk_s, ext_data_s, ext_srq_s : std_logic_vector(1 downto 0) := "11";
 	begin
 
@@ -2054,15 +2068,38 @@ begin
 			if dbg_dfclk_d = '1' and drv_fclk_o = '0' then dbg_dfclk_cnt <= dbg_dfclk_cnt + 1; end if;
 		end if;
 	end process;
-	-- Chameleon IEC socket: the C64/C128 side drives it; the internal drive stays off it
+	-- Chameleon IEC socket: with the option on, the C64/C128 side and the internal
+	-- drive both drive it (wired AND), so real drives see the internal drive too:
+	-- one shared bus, as on real hardware (copies between internal and real drives).
 	ext_en     <= status(49);
+	-- the internal drive talks to the C64 only: putting it on the real socket adds
+	-- the bus round trip to its lines and breaks cycle-exact fastloaders (AR)
+	drv_on_ext <= '0';
 	IEC_ATN_O  <= c64_iec_atn_o  or not ext_en;
-	IEC_CLK_O  <= c64_iec_clk_o  or not ext_en;
-	IEC_DATA_O <= c64_iec_data_o or not ext_en;
-	IEC_SRQ_O  <= c64_iec_srq_o  or not ext_en;
-	drv_data_in <= c1541_iec_data_i and c1541_iec_data_o(0) and ext_data_s(1);
-	drv_clk_in  <= c1541_iec_clk_i and c1541_iec_clk_o(0) and ext_clk_s(1);
-	drv_fclk_in <= c1541_iec_fclk_i and drv_fclk_o and ext_srq_s(1);
+	IEC_CLK_O  <= (c64_iec_clk_o  and (c1541_iec_clk_o(0)  or not drv_on_ext)) or not ext_en;
+	IEC_DATA_O <= (c64_iec_data_o and (c1541_iec_data_o(0) or not drv_on_ext)) or not ext_en;
+	IEC_SRQ_O  <= (c64_iec_srq_o  and (drv_fclk_o          or not drv_on_ext)) or not ext_en;
+	-- the internal drive hears the C64 only (not the socket): the socket readback
+	-- returns the C64's own lines late, which breaks cycle-exact drive code (AR)
+	drv_data_in <= c1541_iec_data_i and c1541_iec_data_o(0);
+	drv_clk_in  <= c1541_iec_clk_i and c1541_iec_clk_o(0);
+	drv_fclk_in <= c1541_iec_fclk_i and drv_fclk_o;
+	-- debug: socket echo delay, clk_c64 cycles from the C64 releasing CLK/DATA
+	-- until the socket reads high again (last value, saturates at 255)
+	process(clk_c64) begin
+		if rising_edge(clk_c64) then
+			if c64_iec_clk_o = '0' then echo_clk_n <= (others => '0'); echo_clk_run <= '1';
+			elsif echo_clk_run = '1' then
+				if ext_clk_s(1) = '1' then echo_clk <= echo_clk_n; echo_clk_run <= '0';
+				elsif echo_clk_n /= 255 then echo_clk_n <= echo_clk_n + 1; end if;
+			end if;
+			if c64_iec_data_o = '0' then echo_dat_n <= (others => '0'); echo_dat_run <= '1';
+			elsif echo_dat_run = '1' then
+				if ext_data_s(1) = '1' then echo_dat <= echo_dat_n; echo_dat_run <= '0';
+				elsif echo_dat_n /= 255 then echo_dat_n <= echo_dat_n + 1; end if;
+			end if;
+		end if;
+	end process;
 	drv_en  <= '0' when st_drive(0)(1) = '1' or (st_drive(0)(0) = '1' and sd_mount = '0') else '1';
 	drv_ds  <= '1' when unsigned(sd_size) >= 349696 else '0';   -- D71 (with or without error info)
 	drv_g64 <= '1' when ioctl_index(7 downto 6) = "01" else '0'; -- extension 1 of D64G64D71
@@ -2317,6 +2354,10 @@ begin
 							dbg_rd <= dbg_fs(7 downto 0);      -- SRQ bus falling edges (C128 side)
 						elsif DBG_ADDR(7 downto 0) = x"47" then
 							dbg_rd <= std_logic_vector(dbg_dfclk_cnt);   -- drive fclk out falling edges
+						elsif DBG_ADDR(7 downto 0) = x"48" then
+							dbg_rd <= std_logic_vector(echo_clk);   -- socket CLK echo delay (clk_c64 cycles)
+						elsif DBG_ADDR(7 downto 0) = x"49" then
+							dbg_rd <= std_logic_vector(echo_dat);   -- socket DATA echo delay
 						elsif DBG_ADDR(7 downto 0) = x"3D" then
 							dbg_rd <= vram_misalign;   -- SDRAM accesses that started off a slot boundary
 						elsif DBG_ADDR(7 downto 0) = x"20" then

@@ -12,7 +12,11 @@
 -- 7 Fun Play/Power Play, 8 Super Games, 15 C64 Game System/System 3,
 -- 17 Dinamic, 19 Magic Desk, 32 EasyFlash (ROM read-only, 256 bytes RAM
 -- at $DF00). C128 .CRT files ("C128 CARTRIDGE") give the external function
--- ROM. Freezers are not supported.
+-- ROM.
+-- Freezers: 1 Action Replay (32K ROM, 8K RAM), 36 Retro Replay (64K ROM,
+-- 32K RAM). The Chameleon freeze button gives an NMI and forces Ultimax
+-- with ROM bank 0. Cart RAM is in SDRAM at $118000; ROM/RAM pages also
+-- appear at $DF00 (and $DE02 in Retro Replay REU mapping), read from SDRAM.
 -- -----------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -47,9 +51,15 @@ entity cart_slim is
 		bank_size   : in  std_logic_vector(15 downto 0);
 		load_addr   : in  std_logic_vector(23 downto 0);
 
+		freeze_n    : in  std_logic := '1';   -- freeze button, low = pressed
+		nmi         : out std_logic;
+		nmi_ack     : in  std_logic := '0';
+
 		exrom       : out std_logic;
 		game        : out std_logic;
+		ioe_rom     : out std_logic;
 		iof_rom     : out std_logic;
+		io_sdram    : out std_logic;           -- this IO1/IO2 access reads/writes SDRAM at cart_addr
 		dout        : out std_logic_vector(7 downto 0);
 		oe          : out std_logic;
 		sel         : out std_logic;   -- this SDRAM access uses cart_addr
@@ -90,7 +100,32 @@ architecture rtl of cart_slim is
 	signal h_exrom, h_game : std_logic;
 	signal blk : std_logic_vector(10 downto 0);
 	signal blk_base, addr16k : unsigned(23 downto 0);
+
+	-- freezers (Action Replay 1, Retro Replay 36)
+	signal frz      : std_logic;               -- type is a freezer
+	signal rr       : std_logic;
+	signal fz_ctl   : std_logic_vector(7 downto 0) := x"00";  -- $DE00 value
+	signal fz_off   : std_logic := '0';        -- bit 2 written: cartridge gone until reset
+	signal fz_on    : std_logic;
+	signal frozen   : std_logic := '0';
+	signal rr_once  : std_logic := '0';        -- $DE01 already written
+	signal rr_abank : std_logic := '0';        -- allow RAM banking
+	signal rr_nofz  : std_logic := '0';
+	signal rr_reu   : std_logic := '0';        -- REU mapping: window at $DE02-$DEFF instead of $DF00
+	signal fz_req   : std_logic := '0';
+	signal nmi_r    : std_logic := '0';
+	signal btn_s    : std_logic_vector(2 downto 0) := "111";
+	signal btn_lock : unsigned(20 downto 0) := (others => '0');
+	signal nmi_cnt  : unsigned(15 downto 0) := (others => '0');
+	signal fz_io    : std_logic;               -- IO access that maps the ROM/RAM window
+	signal fz_ram   : std_logic;               -- this access goes to cart RAM
+	signal rambank  : std_logic_vector(1 downto 0);
+	signal rr_stat  : std_logic_vector(7 downto 0);
+	constant CARTRAM : std_logic_vector(8 downto 0) := "000100011";  -- SDRAM $118000, 32K
 begin
+	frz <= '1' when attached = '1' and c128crt = '0' and (id = 1 or id = 36) else '0';
+	rr  <= '1' when id = 36 else '0';
+	fz_on <= frz and not fz_off;
 	id <= to_integer(unsigned(cart_id(7 downto 0))) when cart_id(15 downto 8) = x"00" else 255;
 	h_exrom <= '0' when hdr_exrom = x"00" else '1';
 	h_game  <= '0' when hdr_game  = x"00" else '1';
@@ -154,6 +189,36 @@ begin
 				s16k <= '0';
 				ef_ctl <= "000";
 				lock <= '0';
+				fz_ctl <= x"00";
+				fz_off <= '0';
+				frozen <= '0';
+				rr_once <= '0';
+				rr_abank <= '0';
+				rr_nofz <= '0';
+				rr_reu <= '0';
+			elsif strobe = '1' and frz = '1' then
+				-- Action Replay / Retro Replay control
+				if fz_req = '1' and fz_off = '0' and (rr = '0' or rr_nofz = '0') then
+					fz_ctl <= x"03";              -- Ultimax, ROM bank 0, RAM off
+					bank   <= (others => '0');
+					frozen <= '1';
+				elsif ioe = '1' and rnw = '0' and fz_off = '0' and
+				      (rr = '0' or addr(7 downto 1) = "0000000") then
+					fz_ctl <= din;
+					bank   <= unsigned(std_logic_vector'("0000" & (rr and din(7)) & din(4 downto 3)));
+					if rr = '1' and addr(0) = '1' then
+						-- Retro Replay $DE01: bits 1/2/6 are set once (bank, no freeze, REU mapping)
+						if rr_once = '0' then
+							rr_once  <= '1';
+							rr_abank <= din(1);
+							rr_nofz  <= din(2);
+							rr_reu   <= din(6);
+						end if;
+					else
+						fz_off <= din(2);
+						if din(6) = '1' then frozen <= '0'; end if;
+					end if;
+				end if;
 			elsif strobe = '1' then
 				if ioe = '1' then
 					case id is
@@ -199,13 +264,53 @@ begin
 		end if;
 	end process;
 
+	-- freeze button: one request per press. The button must have been released
+	-- for about 65 ms before a press counts, so bounce on press and on release
+	-- never gives a second freeze. Applied at the next register strobe with the NMI.
+	process(clk)
+	begin
+		if rising_edge(clk) then
+			btn_s <= btn_s(1 downto 0) & freeze_n;
+			if btn_s(1) = '0' then
+				if btn_lock = 0 and btn_s(2) = '1' and frz = '1' and c128_n = '1' then
+					fz_req <= '1';
+				end if;
+				btn_lock <= (others => '1');      -- held or bouncing: stay locked
+			elsif btn_lock /= 0 then
+				btn_lock <= btn_lock - 1;
+			end if;
+			-- NMI goes away at the vector fetch, or after about 2 ms at the latest
+			if nmi_r = '1' then
+				nmi_cnt <= nmi_cnt + 1;
+				if nmi_cnt = (nmi_cnt'range => '1') then nmi_r <= '0'; end if;
+			else
+				nmi_cnt <= (others => '0');
+			end if;
+			if nmi_ack = '1' then nmi_r <= '0'; end if;
+			if strobe = '1' and frz = '1' and fz_req = '1' then
+				fz_req <= '0';
+				if fz_off = '0' and (rr = '0' or rr_nofz = '0') then nmi_r <= '1'; end if;
+			end if;
+			if reset_n = '0' or frz = '0' then
+				fz_req <= '0';
+				nmi_r  <= '0';
+			end if;
+		end if;
+	end process;
+	nmi <= nmi_r;
+
 	-- EXROM / GAME
-	process(attached, c128crt, id, h_exrom, h_game, off, s16k, ef_ctl)
+	process(attached, c128crt, id, h_exrom, h_game, off, s16k, ef_ctl, fz_ctl, fz_off)
 	begin
 		exrom <= '1';
 		game  <= '1';
 		if attached = '1' and c128crt = '0' then
 			case id is
+			when 1 | 36 =>   -- freezers: bit 0 = GAME low, bit 1 = EXROM high
+				if fz_off = '0' then
+					exrom <= fz_ctl(1);
+					game  <= not fz_ctl(0);
+				end if;
 			when 4 =>  exrom <= '0'; game <= not s16k;
 			when 7 | 19 => exrom <= off; game <= '1';
 			when 8 =>  exrom <= off; game <= off;
@@ -218,14 +323,29 @@ begin
 		end if;
 	end process;
 
-	iof_rom <= '1' when attached = '1' and id = 32 else '0';
-	oe      <= '1' when attached = '1' and id = 32 and iof = '1' and rnw = '1' else '0';
-	dout    <= ef_q;
+	-- freezer ROM/RAM window: $DF00-$DFFF, or $DE02-$DEFF in Retro Replay REU mapping
+	-- (writes only reach it with RAM on, so the ROM image is never overwritten)
+	fz_io <= fz_on and c128_n and (rnw or fz_ctl(5)) and ((iof and not (rr and rr_reu)) or
+	         (ioe and rr and rr_reu and (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1))));
+	fz_ram  <= fz_on and c128_n and fz_ctl(5) and (romL or fz_io);
+	rambank <= std_logic_vector(bank(1 downto 0)) when rr = '1' and rr_abank = '1' else "00";
+	io_sdram <= fz_io;
+	-- Retro Replay status at $DE00/$DE01
+	rr_stat <= bank(2) & rr_reu & '0' & std_logic_vector(bank(1 downto 0)) & frozen & rr_abank & '0';
 
-	-- SDRAM address for ROML/ROMH reads (C64) or the external function ROM (C128)
-	blk <= blk_hi when romH = '1' or umaxromH = '1' else blk_lo;
-	sel <= attached and (((romL or romH) and rnw) or umaxromH);
+	iof_rom <= '1' when attached = '1' and (id = 32 or (fz_on = '1' and not (rr = '1' and rr_reu = '1'))) else '0';
+	ioe_rom <= fz_on and rr and (rr_reu or not (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1)));
+	oe      <= '1' when attached = '1' and rnw = '1' and
+	                    ((id = 32 and iof = '1') or
+	                     (fz_on = '1' and rr = '1' and ioe = '1' and addr(7 downto 1) = "0000000")) else '0';
+	dout    <= rr_stat when rr = '1' else ef_q;
+
+	-- SDRAM address for ROML/ROMH reads (C64) or the external function ROM (C128).
+	-- Freezer ROM banks are 8K and appear at both ROML and ROMH.
+	blk <= blk_hi when (romH = '1' or umaxromH = '1') and frz = '0' else blk_lo;
+	sel <= attached and (((romL or romH) and rnw) or umaxromH or fz_ram or fz_io);
 	blk_base <= unsigned(blk) & to_unsigned(0, 13);
 	addr16k  <= blk_base + resize(unsigned(addr(13 downto 0)), 24);
-	cart_addr <= blk & addr(12 downto 0) when c128_n = '1' else std_logic_vector(addr16k);
+	cart_addr <= CARTRAM & rambank & addr(12 downto 0) when fz_ram = '1' else
+	             blk & addr(12 downto 0) when c128_n = '1' else std_logic_vector(addr16k);
 end architecture;

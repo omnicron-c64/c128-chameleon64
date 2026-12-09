@@ -116,6 +116,7 @@ entity fpga64_sid_iec is
 		exrom       : in  std_logic;
 		ioE_rom     : in  std_logic;
 		ioF_rom     : in  std_logic;
+		io_sdram    : in  std_logic := '0';  -- IO1/IO2 access served from SDRAM (freezer ROM/RAM)
 		ext_sid_cs  : in  std_logic;
 		max_ram     : in  std_logic;
 		irq_n       : in  std_logic;
@@ -390,6 +391,7 @@ architecture rtl of fpga64_sid_iec is
 	signal fs_sdr: unsigned(7 downto 0);
 	signal iec_data_lvl, iec_srq_lvl: std_logic;
 	signal drv_r, drv_f: std_logic_vector(1 downto 0) := "00";
+	signal drv_acc: unsigned(16 downto 0) := (others => '0');   -- bit 16: this C64 cycle gets an extra (PAL) / no (NTSC) drive cycle
 
 	signal cs_vic: std_logic;
 	signal cs_sid: std_logic;
@@ -1387,6 +1389,7 @@ begin
 		exrom => exrom,
 		ioE_rom => ioE_rom,
 		ioF_rom => ioF_rom,
+		io_sdram => io_sdram,
 		max_ram => max_ram,
 		ext_sid_cs => ext_sid_cs,
 
@@ -1875,13 +1878,42 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	-- 1571 drive clock enables, locked to the C64 cycle: the CPU latches on tick 6
 	-- (and 22 at 2 MHz), its new ROM address is fetched in the CPU0-2 (IDLE0-2)
 	-- drvCycle window and the byte is back well before the next tick 22 (6).
+	-- The 1 MHz drive must run at a real 1.000 MHz against its disk (the GCR side
+	-- runs from its own 32 MHz clock), not at the C64's 0.985 (PAL) / 1.023 (NTSC)
+	-- MHz: tight GCR loops (Action Replay fastload) overrun otherwise. PAL: about
+	-- one C64 cycle in 67 carries two drive cycles (the 2 MHz tick pattern);
+	-- NTSC: about one in 45 carries none.
 	process(clk32)
 	begin
 		if rising_edge(clk32) then
 			drv_f <= "00"; drv_r <= "00";
-			if sysCycle = CYCLE_IDLE6 then drv_f <= "11"; end if;
-			if sysCycle = CYCLE_CPU6  then drv_f(1) <= '1'; drv_r(0) <= '1'; end if;
-			if sysCycle = CYCLE_VIC2 or sysCycle = CYCLE_CPUE then drv_r(1) <= '1'; end if;
+			if sysCycle = CYCLE_IDLE0 then
+				if ntscMode = '1' then
+					drv_acc <= ('0' & drv_acc(15 downto 0)) + to_unsigned(1456, 17);
+				else
+					drv_acc <= ('0' & drv_acc(15 downto 0)) + to_unsigned(981, 17);
+				end if;
+			end if;
+			if sysCycle = CYCLE_IDLE6 then
+				drv_f(1) <= '1';
+				drv_f(0) <= not (ntscMode and drv_acc(16));
+			end if;
+			if sysCycle = CYCLE_CPU6 then
+				drv_f(1) <= '1';
+				if drv_acc(16) = '1' then
+					drv_f(0) <= not ntscMode;              -- PAL: second cycle
+				else
+					drv_r(0) <= '1';
+				end if;
+			end if;
+			if sysCycle = CYCLE_VIC2 then
+				drv_r(1) <= '1';
+				drv_r(0) <= drv_acc(16) and not ntscMode;
+			end if;
+			if sysCycle = CYCLE_CPUE then
+				drv_r(1) <= '1';
+				drv_r(0) <= drv_acc(16) and not ntscMode;
+			end if;
 		end if;
 	end process;
 	drvPh2R <= drv_r;

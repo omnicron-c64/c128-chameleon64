@@ -76,6 +76,7 @@ entity fpga64_buslogic is
 		exrom   : in std_logic;
 		ioE_rom : in std_logic;
 		ioF_rom : in std_logic;
+		io_sdram : in std_logic := '0';   -- this IO1/IO2 access is cartridge ROM/RAM in SDRAM (freezers)
 		max_ram : in std_logic;
 		ext_sid_cs : in std_logic;
 		ext_cart : in std_logic := '0';   -- C128 mode: external function ROM (cartridge) present
@@ -447,7 +448,8 @@ begin
 		end if;
 	end process;
 
-	cs_ram <= cs_ramReg or cs_romLReg or cs_romHReg or cs_UMAXromHReg or cs_ifromReg;  -- need to keep ram active for cartridges LCA
+	cs_ram <= cs_ramReg or cs_romLReg or cs_romHReg or cs_UMAXromHReg or cs_ifromReg or  -- need to keep ram active for cartridges LCA
+	          ((cs_ioEReg or cs_ioFReg) and io_sdram);
 	cs_rom <= cs_romReg;
 	cs_vic <= cs_vicReg;
 	cs_sid <= cs_sidReg;
