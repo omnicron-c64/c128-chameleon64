@@ -43,7 +43,7 @@ generic
    BIG_OSD : boolean := false;
    HDMI : boolean := false;
    DRIVE_N : integer := 1;
-   DEBUG_WINDOW : boolean := false;  -- USB debug registers (A30=1); SDRAM access stays
+   DEBUG_WINDOW : boolean := true;   -- USB debug registers (A30=1); SDRAM access stays
    BUILD_DATE : string :=""
 );
 port

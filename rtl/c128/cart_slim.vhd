@@ -14,7 +14,8 @@
 -- at $DF00). C128 .CRT files ("C128 CARTRIDGE") give the external function
 -- ROM.
 -- Freezers: 1 Action Replay (32K ROM, 8K RAM), 36 Retro Replay (64K ROM,
--- 32K RAM). The Chameleon freeze button gives an NMI and forces Ultimax
+-- 32K RAM), 20 Super Snapshot V5 (64K ROM in 16K banks, 32K RAM at $8000,
+-- $DExx reads ROM). The Chameleon freeze button gives an NMI and forces Ultimax
 -- with ROM bank 0. Cart RAM is in SDRAM at $118000; ROM/RAM pages also
 -- appear at $DF00 (and $DE02 in Retro Replay REU mapping), read from SDRAM.
 -- -----------------------------------------------------------------------
@@ -104,6 +105,7 @@ architecture rtl of cart_slim is
 	-- freezers (Action Replay 1, Retro Replay 36)
 	signal frz      : std_logic;               -- type is a freezer
 	signal rr       : std_logic;
+	signal ss       : std_logic;               -- Super Snapshot V5
 	signal fz_ctl   : std_logic_vector(7 downto 0) := x"00";  -- $DE00 value
 	signal fz_off   : std_logic := '0';        -- bit 2 written: cartridge gone until reset
 	signal fz_on    : std_logic;
@@ -123,8 +125,9 @@ architecture rtl of cart_slim is
 	signal rr_stat  : std_logic_vector(7 downto 0);
 	constant CARTRAM : std_logic_vector(8 downto 0) := "000100011";  -- SDRAM $118000, 32K
 begin
-	frz <= '1' when attached = '1' and c128crt = '0' and (id = 1 or id = 36) else '0';
+	frz <= '1' when attached = '1' and c128crt = '0' and (id = 1 or id = 20 or id = 36) else '0';
 	rr  <= '1' when id = 36 else '0';
+	ss  <= '1' when id = 20 else '0';
 	fz_on <= frz and not fz_off;
 	id <= to_integer(unsigned(cart_id(7 downto 0))) when cart_id(15 downto 8) = x"00" else 255;
 	h_exrom <= '0' when hdr_exrom = x"00" else '1';
@@ -199,14 +202,20 @@ begin
 			elsif strobe = '1' and frz = '1' then
 				-- Action Replay / Retro Replay control
 				if fz_req = '1' and fz_off = '0' and (rr = '0' or rr_nofz = '0') then
-					fz_ctl <= x"03";              -- Ultimax, ROM bank 0, RAM off
+					-- Ultimax, ROM bank 0 (Super Snapshot: $00 = Ultimax, RAM bank 0 at $8000)
+					if ss = '1' then fz_ctl <= x"00"; else fz_ctl <= x"03"; end if;
 					bank   <= (others => '0');
 					frozen <= '1';
 				elsif ioe = '1' and rnw = '0' and fz_off = '0' and
 				      (rr = '0' or addr(7 downto 1) = "0000000") then
 					fz_ctl <= din;
 					bank   <= unsigned(std_logic_vector'("0000" & (rr and din(7)) & din(4 downto 3)));
-					if rr = '1' and addr(0) = '1' then
+					if ss = '1' then
+						-- Super Snapshot V5 $DExx: 0 = GAME, 1 = EXROM low / RAM off,
+						-- 2 = bank A14, 3 = cartridge off, 4 = bank A15
+						bank   <= unsigned(std_logic_vector'("00000" & din(4) & din(2)));
+						fz_off <= din(3);
+					elsif rr = '1' and addr(0) = '1' then
 						-- Retro Replay $DE01: bits 1/2/6 are set once (bank, no freeze, REU mapping)
 						if rr_once = '0' then
 							rr_once  <= '1';
@@ -311,6 +320,11 @@ begin
 					exrom <= fz_ctl(1);
 					game  <= not fz_ctl(0);
 				end if;
+			when 20 =>       -- Super Snapshot V5: bit 0 = GAME high, bit 1 = EXROM low
+				if fz_off = '0' then
+					exrom <= not fz_ctl(1);
+					game  <= fz_ctl(0);
+				end if;
 			when 4 =>  exrom <= '0'; game <= not s16k;
 			when 7 | 19 => exrom <= off; game <= '1';
 			when 8 =>  exrom <= off; game <= off;
@@ -325,16 +339,21 @@ begin
 
 	-- freezer ROM/RAM window: $DF00-$DFFF, or $DE02-$DEFF in Retro Replay REU mapping
 	-- (writes only reach it with RAM on, so the ROM image is never overwritten)
-	fz_io <= fz_on and c128_n and (rnw or fz_ctl(5)) and ((iof and not (rr and rr_reu)) or
-	         (ioe and rr and rr_reu and (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1))));
-	fz_ram  <= fz_on and c128_n and fz_ctl(5) and (romL or fz_io);
-	rambank <= std_logic_vector(bank(1 downto 0)) when rr = '1' and rr_abank = '1' else "00";
+	-- Super Snapshot: $DE00-$DEFF reads ROM ($1Exx of the current bank), no IO2;
+	-- RAM (32K, 4 banks) at $8000 while bit 1 is low
+	fz_io <= (fz_on and c128_n and not ss and (rnw or fz_ctl(5)) and ((iof and not (rr and rr_reu)) or
+	         (ioe and rr and rr_reu and (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1))))) or
+	         (fz_on and c128_n and ss and ioe and rnw);
+	fz_ram  <= (fz_on and c128_n and not ss and fz_ctl(5) and (romL or fz_io)) or
+	           (fz_on and c128_n and ss and not fz_ctl(1) and romL);
+	rambank <= std_logic_vector(bank(1 downto 0)) when (rr = '1' and rr_abank = '1') or ss = '1' else "00";
 	io_sdram <= fz_io;
 	-- Retro Replay status at $DE00/$DE01
 	rr_stat <= bank(2) & rr_reu & '0' & std_logic_vector(bank(1 downto 0)) & frozen & rr_abank & '0';
 
-	iof_rom <= '1' when attached = '1' and (id = 32 or (fz_on = '1' and not (rr = '1' and rr_reu = '1'))) else '0';
-	ioe_rom <= fz_on and rr and (rr_reu or not (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1)));
+	iof_rom <= '1' when attached = '1' and (id = 32 or (fz_on = '1' and ss = '0' and not (rr = '1' and rr_reu = '1'))) else '0';
+	ioe_rom <= (fz_on and rr and (rr_reu or not (addr(7) or addr(6) or addr(5) or addr(4) or addr(3) or addr(2) or addr(1)))) or
+	           (fz_on and ss);
 	oe      <= '1' when attached = '1' and rnw = '1' and
 	                    ((id = 32 and iof = '1') or
 	                     (fz_on = '1' and rr = '1' and ioe = '1' and addr(7 downto 1) = "0000000")) else '0';
@@ -342,7 +361,9 @@ begin
 
 	-- SDRAM address for ROML/ROMH reads (C64) or the external function ROM (C128).
 	-- Freezer ROM banks are 8K and appear at both ROML and ROMH.
-	blk <= blk_hi when (romH = '1' or umaxromH = '1') and frz = '0' else blk_lo;
+	-- (Action/Retro Replay 8K banks appear at both ROML and ROMH; Super Snapshot
+	-- has 16K banks: ROMH is the upper half)
+	blk <= blk_hi when (romH = '1' or umaxromH = '1') and (frz = '0' or ss = '1') else blk_lo;
 	sel <= attached and (((romL or romH) and rnw) or umaxromH or fz_ram or fz_io);
 	blk_base <= unsigned(blk) & to_unsigned(0, 13);
 	addr16k  <= blk_base + resize(unsigned(addr(13 downto 0)), 24);
