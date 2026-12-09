@@ -51,6 +51,25 @@ combination is held, the three keys are hidden from the program).
   the core's joystick emulation). The normal C64 cursor keys work.
 - The other PS/2 keys follow the usual MiST/Chameleon C64 mapping.
 
+## Real drives on the IEC socket: reset them by hand
+
+The Chameleon's IEC socket has **no RESET line**, so a reset of the core (reset button, OSD reset, or
+the C128 switching between modes) does **not** reset a real drive plugged into it. The drive keeps
+whatever state the last program left it in. Reset the drive yourself (its reset button, or power it off
+and on) in these cases:
+
+- **After booting CP/M** from the internal drive or the real drive, if the real drive then hangs or
+  does not answer in CP/M.
+- **Going from C64 mode to C128 mode or CP/M**: a 1571 that was used in C64 mode is still in 1541 mode
+  (slow serial) and will not use **burst mode** until it is reset. Reset it before booting CP/M or
+  loading in C128 mode.
+- **After a copy-protected program, a fastloader or a freezer's turbo** (Action Replay, Super Snapshot,
+  game loaders): these upload their own code into the drive, which keeps running after the C64 side is
+  reset. If the drive misbehaves or the next load hangs, reset the drive.
+
+The internal drive is reset with the core, and when its ID or type is changed in the OSD, so this applies
+only to real drives.
+
 ## SD card
 
 FAT16 or FAT32 (not exFAT), in the first partition or without a partition table.
