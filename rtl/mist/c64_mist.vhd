@@ -43,6 +43,7 @@ generic
    BIG_OSD : boolean := false;
    HDMI : boolean := false;
    DRIVE_N : integer := 1;
+   DEBUG_WINDOW : boolean := false;  -- USB debug registers (A30=1); SDRAM access stays
    BUILD_DATE : string :=""
 );
 port
@@ -231,6 +232,7 @@ constant CONF_STR : string :=
 	"F2,CRTPRGTAPREU,Load PRG/CRT/TAP/REU;"& --2
 	"F3,ROM,Load C128 ROM;"& --3
 	"F5,VPL,Load Palette (.vpl);"&
+	"F6,BIN,Load internal function ROM;"&
 	"F4pIDX,IDX,Open TAP index;"& --2
 	SEP&
 	"TH,Play/Stop TAP;"&
@@ -251,17 +253,12 @@ constant CONF_STR : string :=
 	"P2O7,40/80 key (output),40 VIC,80 VDC;"&
 	"P2OXZ,Palette,Colodore,Ultimate,Pepto-PAL,Vice,Vice6569R1,Vice6569R5,Vice8565R2,Lemon64;"&
 	"P3,System;"&
-	"P3O3,Joysticks,Normal,Swapped;"&
 	"P3OC,Start in,C128 mode,C64 mode;"&
-	"P3OST,Mouse,Off,Port 1,Port 2;"&
-	"P3OW,Mouse Type,1351,Neos;"&
 	ST1541&
 	"P3Ok,Internal drive type,1571,1541;"&
 	"P3Olm,Internal drive ID,8,9,10,11;"&
 	"P3On,IEC socket (real drives),Off,On;"&
 	"P3OG,Disk Write,Enable,Disable;"&
-	"P3OQR,Userport,4-player IF,UART,UP9600;"&
-	"P3O4,CIA Model,6256,8521;"&
 	"P3OAB,Turbo 2x,Off,Software ($D030/31),On;"&
 	"P3OKM,REU,Off,512K,1MB,2MB,4MB,8MB,16MB;"&
 	"P3Oi,Ultimate UCI,Off,On;"&
@@ -297,6 +294,7 @@ constant FILE_IDX  : std_logic_vector(7 downto 0) := x"04";
 constant FILE_REU  : std_logic_vector(7 downto 0) := x"C2";
 constant FILE_ROM  : std_logic_vector(7 downto 0) := x"03";
 constant FILE_VPL  : std_logic_vector(7 downto 0) := x"05";
+constant FILE_IFR  : std_logic_vector(7 downto 0) := x"06";      -- C128 internal function ROM
 
 component data_io 
 generic
@@ -437,6 +435,7 @@ end component progressbar;
 	constant C1571_ROM_START : std_logic_vector(23 downto 0) := X"106000"; -- 1571 DOS, C128.ROM offset $16000
 	constant CRT_MEM_START : std_logic_vector(23 downto 0) := X"200000"; -- cartridges
 	constant TAP_MEM_START : std_logic_vector(23 downto 0) := X"400000"; -- .tap files
+	constant IFROM_START   : std_logic_vector(23 downto 0) := X"110000"; -- C128 internal function ROM, 32K
 
 	signal pll_locked_in : std_logic_vector(1 downto 0);
 	signal pll_locked : std_logic;
@@ -829,6 +828,13 @@ end component progressbar;
 	signal nmi_ack     :  std_logic;
 	signal erasing          : std_logic;
 	signal c64_addr_temp    : std_logic_vector(23 downto 0);
+	signal cart_sel         : std_logic;
+	signal cart_addr        : std_logic_vector(23 downto 0);
+	signal cart_ifrom       : std_logic;
+	signal cart_c128n       : std_logic;
+	signal cart_c128crt     : std_logic := '0';
+	signal ifrom_ok         : std_logic := '0';
+	signal cart_ext         : std_logic;
 	signal cart_blk_len     : std_logic_vector(31 downto 0);	
 	signal cart_hdr_cnt     : std_logic_vector(3 downto 0);
 	signal erase_cartram    : std_logic := '0';
@@ -962,10 +968,12 @@ begin
 	st_drive(2)         <= status(41 downto 40);
 	st_drive(1)         <= status(39 downto 38);
 	st_drive(0)         <= status(37 downto 36);
-	st_mouse_neos       <= status(32);
+	-- status 3, 26-29 and 32 are free: joystick swap, userport and mouse options
+	-- removed (the real C64's CIAs, SID and userport are used)
+	st_mouse_neos       <= '0';
 	st_vic_variant      <= status(31 downto 30);
-	st_mouse_port       <= status(29 downto 28);
-	st_user_port        <= status(27 downto 26);
+	st_mouse_port       <= "00";
+	st_user_port        <= "00";
 	st_midi             <= "000"; -- MIDI removed
 	st_uci              <= status(44);
 	st_reu              <= status(22 downto 20);
@@ -979,8 +987,8 @@ begin
 	st_audio_filter_off <= status(6);
 	st_palette          <= unsigned(status(35 downto 33));
 	st_detach_cartdrige <= status(5);
-	st_cia_mode         <= status(4);
-	st_swap_joystick    <= status(3);
+	st_cia_mode         <= '0';   -- status(4) is free (was the unused CIA Model option)
+	st_swap_joystick    <= '0';
 	st_ntsc             <= status(2);
 	st_full_reset       <= status(45) or not C64_FULL_RESET_N;
 	-- the real C64's /RESET follows every C64 reset (button, OSD, cartridge load);
@@ -1012,18 +1020,50 @@ begin
 
 	cart_loading <= '1' when ioctl_download = '1' and ioctl_index = FILE_CRT else '0';
 
-	-- VDC test build: cartridge.v (CRT images) dropped to make room for the VDC;
-	-- these are its outputs with no cartridge attached.
+	-- Slim cartridge mapper (cartridge.v is too big for this core): chip data in
+	-- SDRAM from CRT_MEM_START, banks through a lookup table; also the C128
+	-- external function ROM. The internal function ROM image is at IFROM_START.
 	mem_ce        <= not ram_ce;
 	cart_wr_ok    <= '1';
 	reset_crt     <= '0';
-	cart_data_out <= (others => '1');
-	cart_data_oe  <= '0';
-	c64_addr_temp <= "000000" & c64_bank & c64_addr;   -- C128: bank 1 at $010000
-	exrom         <= '1';
-	game          <= '1';
+	c64_addr_temp <= cart_addr when cart_sel = '1' else
+	                 std_logic_vector(unsigned(IFROM_START) + unsigned(c64_addr(14 downto 0))) when cart_ifrom = '1' else
+	                 "000000" & c64_bank & c64_addr;   -- C128: bank 1 at $010000
 	ioE_rom       <= '0';
-	ioF_rom       <= '0';
+	cart_ext      <= cart_attached and cart_c128crt;
+
+	cart : entity work.cart_slim
+	port map (
+		clk        => clk_c64,
+		reset_n    => reset_n,
+		phi        => phi,
+		addr       => c64_addr,
+		din        => c64_data_out,
+		rnw        => c64_rnw,
+		ioe        => IOE,
+		iof        => IOF,
+		romL       => romL,
+		romH       => romH,
+		umaxromH   => UMAXromH,
+		c128_n     => cart_c128n,
+		attached   => cart_attached,
+		c128crt    => cart_c128crt,
+		cart_id    => cart_id,
+		hdr_exrom  => cart_exrom,
+		hdr_game   => cart_game,
+		hdr_wr     => cart_hdr_wr,
+		bank_num   => cart_bank_num,
+		bank_laddr => cart_bank_laddr,
+		bank_size  => cart_bank_size,
+		load_addr  => ioctl_load_addr,
+		exrom      => exrom,
+		game       => game,
+		iof_rom    => ioF_rom,
+		dout       => cart_data_out,
+		oe         => cart_data_oe,
+		sel        => cart_sel,
+		cart_addr  => cart_addr
+	);
 	max_ram       <= '0';
 	ext_sid_cs    <= '0';
 	nmi           <= '0';
@@ -1136,6 +1176,9 @@ begin
 						cart_blk_len <= (others => '0');
 						cart_hdr_cnt <= (others => '0');
 					end if;
+					if ioctl_addr = 1 then   -- "C128 CARTRIDGE" vs "C64 CARTRIDGE"
+						if ioctl_data = x"31" then cart_c128crt <= '1'; else cart_c128crt <= '0'; end if;
+					end if;
 
 					if(ioctl_addr = X"16") then cart_id(15 downto 8)  <= ioctl_data; end if;
 					if(ioctl_addr = X"17") then cart_id(7 downto 0)   <= ioctl_data; end if;
@@ -1169,6 +1212,15 @@ begin
 							cart_blk_len <= cart_blk_len - "1";
 							ioctl_ram_wr <= '1';
 						end if;
+					end if;
+				end if;
+
+				if ioctl_index = FILE_IFR then   -- C128 internal function ROM: up to 32K
+					if ioctl_addr = 0 then
+						ioctl_load_addr <= IFROM_START;
+					end if;
+					if ioctl_addr(24 downto 15) = 0 then
+						ioctl_ram_wr <= '1';
 					end if;
 				end if;
 
@@ -1219,9 +1271,14 @@ begin
 				cart_attached <= old_download;
 			end if;
 
-			-- cart removed
+			if old_download = '1' and ioctl_download = '0' and ioctl_index = FILE_IFR then
+				ifrom_ok <= '1';
+			end if;
+
+			-- cart removed (the internal function ROM too)
 			if st_detach_cartdrige = '1' then
 				cart_attached <= '0';
+				ifrom_ok <= '0';
 				erase_cartram <= '1';
 			end if;
 
@@ -1399,7 +1456,7 @@ begin
 				real_rst_cnt <= 65535;
 			-- reset from cartridge, button, OSD
 			elsif st_detach_cartdrige='1' or reset_crt='1' or st_normal_reset = '1' or
-			(ioctl_download='1' and (ioctl_index = FILE_BOOT or ioctl_index = FILE_ROM or ioctl_index = FILE_CRT)) then
+			(ioctl_download='1' and (ioctl_index = FILE_BOOT or ioctl_index = FILE_ROM or ioctl_index = FILE_CRT or ioctl_index = FILE_IFR)) then
 				-- hard reset
 				reset_counter <= 255;
 				reset_n <= '0';
@@ -1599,6 +1656,10 @@ begin
 		game => game,
 		exrom => exrom,
 		UMAXromH => UMAXromH,
+		ext_cart => cart_ext,
+		ifrom_ok => ifrom_ok,
+		ifrom    => cart_ifrom,
+		c128n_out => cart_c128n,
 		CPU_hasbus => CPU_hasbus,		
 		ioE_rom => ioE_rom or midi_oe,
 		ioF_rom => ioF_rom or reu_oe or uci_oe,
@@ -1675,7 +1736,7 @@ begin
 		sp2_in => sp2_in,
 		cnt2_in => cnt2_in,
 		todclk => todclk,
-		cia_mode => st_cia_mode,
+		cia_mode => '0',   -- unused: the real C64's CIAs are used
 		disk_num => open,
 		ext_bus     => dot_locked,         -- align only once the dot-clock PLL is locked
 		ext_run     => BUS_RUN,
@@ -2142,6 +2203,9 @@ begin
 					dbg_wr <= DBG_WE;
 					dbg_wd <= DBG_WDATA;
 					if DBG_ADDR(30) = '1' then
+					  if not DEBUG_WINDOW then
+						dbg_rd <= std_logic_vector(dbg_mmu);   -- only the MMU byte without DEBUG_WINDOW
+					  else
 						if DBG_WE = '1' then
 							if DBG_ADDR(7 downto 0) = x"10" then
 								dbg_turbo <= DBG_WDATA(1 downto 0);
@@ -2269,6 +2333,7 @@ begin
 						else
 							dbg_rd <= dbg_snap_hi;
 						end if;
+					  end if;
 						dbg_ack_r <= not dbg_ack_r;
 					else
 						dbg_busy <= '1';
@@ -2422,7 +2487,7 @@ begin
 		scanlines   => st_scandoubler_fx,
 		ce_divider  => "001",
 		scandoubler_disable => tv15Khz_mode,
-		ypbpr       => ypbpr,
+		ypbpr       => '0',   -- Chameleon has VGA only: no RGBtoYPbPr
 		no_csync    => no_csync,
 		rotate      => "00",
 		blend       => '0',

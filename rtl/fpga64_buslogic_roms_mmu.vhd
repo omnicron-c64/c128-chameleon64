@@ -33,8 +33,9 @@
 --    MMU selects system ROM, $1000-$13FF is colour RAM when I/O is selected,
 --    $Dxxx is RAM (writes to $D5xx also reach the MMU); its I/O cycles (z80io,
 --    first window only) see the $Dxxx chips.
---  - no function ROMs, no cartridge ROMs in C128 mode (reads there see the
---    open bus)
+--  - function ROMs in C128 mode: external = cartridge ROML ($8000-$BFFF) /
+--    ROMH ($C000-$FFFF) via cart_slim, internal = cs_ifrom (SDRAM image);
+--    open bus when not present
 -- -----------------------------------------------------------------------
 
 library IEEE;
@@ -77,6 +78,8 @@ entity fpga64_buslogic is
 		ioF_rom : in std_logic;
 		max_ram : in std_logic;
 		ext_sid_cs : in std_logic;
+		ext_cart : in std_logic := '0';   -- C128 mode: external function ROM (cartridge) present
+		ifrom_ok : in std_logic := '0';   -- C128 mode: internal function ROM loaded
 
 		busWe: in std_logic;
 		busAddr: in unsigned(15 downto 0);
@@ -114,7 +117,8 @@ entity fpga64_buslogic is
 		cs_ioF: out std_logic;
 		cs_romL : out std_logic;
 		cs_romH : out std_logic;
-		cs_UMAXromH : out std_logic
+		cs_UMAXromH : out std_logic;
+		cs_ifrom : out std_logic          -- internal function ROM read (offset busAddr(14:0))
 	);
 end fpga64_buslogic;
 
@@ -141,6 +145,7 @@ architecture rtl of fpga64_buslogic is
 	signal cs_romLReg : std_logic;
 	signal cs_romHReg : std_logic;
 	signal cs_UMAXromHReg : std_logic;
+	signal cs_ifromReg : std_logic;
 	signal ultimax : std_logic;
 
 	signal currentAddr: unsigned(17 downto 0);
@@ -150,7 +155,7 @@ architecture rtl of fpga64_buslogic is
 begin
 	process(ramData, vicData, sidData, mmuData, vdcData, colorData,
 	        cia1Data, cia2Data, busData,
-			  cs_romHReg, cs_romLReg, cs_romReg,
+			  cs_romHReg, cs_romLReg, cs_romReg, cs_ifromReg,
 			  cs_ramReg, cs_vicReg, cs_sidReg, ext_sid_cs, cs_mmuLReg, cs_mmuHReg, cs_vdcReg, cs_colorReg,
 			  cs_cia1Reg, cs_cia2Reg, lastVicData,
 			  cs_ioEReg, cs_ioFReg, ioE_rom, ioF_rom)
@@ -178,7 +183,7 @@ begin
 			dataToCpu <= cia2Data;
 		elsif cs_romLReg = '1' then
 			dataToCpu <= ramData;
-		elsif cs_romHReg = '1' then
+		elsif cs_romHReg = '1' or cs_ifromReg = '1' then
 			dataToCpu <= ramData;
 		elsif cs_ioEReg = '1' and ioE_rom = '1' then
 			dataToCpu <= busData;
@@ -214,6 +219,7 @@ begin
 			cs_romLReg <= '0';
 			cs_romHReg <= '0';
 			cs_UMAXromHReg <= '0';		-- Ultimax flag for the VIC access - LCA
+			cs_ifromReg <= '0';
 
 			if (cpuHasBus = '1') then
 				-- The CPU (or REU DMA) has the bus.
@@ -237,8 +243,10 @@ begin
 								romA <= ROM_KERNAL + ("000" & busAddr(13 downto 0));
 							when "11" =>
 								cs_ramReg <= '1';
+							when "01" =>
+								cs_ifromReg <= ifrom_ok;
 							when others =>
-								null;   -- function ROMs / cartridge: not fitted
+								cs_romHReg <= ext_cart;
 							end case;
 						else
 							cs_ramReg <= '1';
@@ -278,8 +286,10 @@ begin
 								end if;
 							when "11" =>
 								cs_ramReg <= '1';
+							when "01" =>
+								cs_ifromReg <= ifrom_ok and z80_n;
 							when others =>
-								null;
+								cs_romHReg <= ext_cart and z80_n;
 							end case;
 						else
 							cs_ramReg <= '1';
@@ -300,8 +310,10 @@ begin
 								end if;
 							when "11" =>
 								cs_ramReg <= '1';
+							when "01" =>
+								cs_ifromReg <= ifrom_ok and busAddr(15);
 							when others =>
-								null;
+								cs_romLReg <= ext_cart and busAddr(15);
 							end case;
 						else
 							cs_ramReg <= '1';
@@ -435,7 +447,7 @@ begin
 		end if;
 	end process;
 
-	cs_ram <= cs_ramReg or cs_romLReg or cs_romHReg or cs_UMAXromHReg;  -- need to keep ram active for cartridges LCA
+	cs_ram <= cs_ramReg or cs_romLReg or cs_romHReg or cs_UMAXromHReg or cs_ifromReg;  -- need to keep ram active for cartridges LCA
 	cs_rom <= cs_romReg;
 	cs_vic <= cs_vicReg;
 	cs_sid <= cs_sidReg;
@@ -450,6 +462,7 @@ begin
 	cs_romL <= cs_romLReg;
 	cs_romH <= cs_romHReg;
 	cs_UMAXromH <= cs_UMAXromHReg;
+	cs_ifrom <= cs_ifromReg;
 
 	-- ROMs (character ROM too) come from SDRAM like RAM
 	dataToVic  <= ramData;

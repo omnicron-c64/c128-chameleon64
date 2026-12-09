@@ -130,7 +130,11 @@ entity fpga64_sid_iec is
 		romL        : out std_logic;        -- cart signals LCA
 		romH        : out std_logic;        -- cart signals LCA
 		UMAXromH    : out std_logic;        -- cart signals LCA
-		IOE         : out std_logic;        -- cart signals LCA
+		ext_cart    : in  std_logic := '0'; -- C128 mode: external function ROM present
+		ifrom_ok    : in  std_logic := '0'; -- C128 mode: internal function ROM loaded
+		ifrom       : out std_logic;        -- internal function ROM read
+		c128n_out   : out std_logic;        -- '0' = C128 mode
+		IOE        : out std_logic;        -- cart signals LCA
 		IOF         : out std_logic;        -- cart signals LCA
 		CPU_hasbus  : out std_logic;        -- CPU has the bus STROBE
 		freeze_key  : out std_logic;
@@ -1425,7 +1429,10 @@ begin
 		cs_ioF => cs_ioF,
 		cs_romL => cs_romL,
 		cs_romH => cs_romH,
-		cs_UMAXromH => cs_UMAXromH
+		cs_UMAXromH => cs_UMAXromH,
+		ext_cart => ext_cart,
+		ifrom_ok => ifrom_ok,
+		cs_ifrom => ifrom
 	);
 
 	process(clk32)
@@ -2076,5 +2083,6 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	IOE <= cs_ioE;
 	IOF <= cs_ioF;
 	UMAXromH <= cs_UMAXromH;
+	c128n_out <= c128_n;
 	CPU_hasbus <= cpuHasBus;
 end architecture;

@@ -1,0 +1,13 @@
+diff --git a/chameleon_io.vhd b/chameleon_io.vhd
+index 2d5e129..62b0f27 100644
+--- a/chameleon_io.vhd
++++ b/chameleon_io.vhd
+@@ -504,7 +504,7 @@ begin
+ 	end generate;
+ 
+ 	noDockingStation : if not enable_docking_station generate
+-		docking_version <= '0';
++		docking_version_loc <= '0';
+ 		docking_joystick1 <= (others => '1');
+ 		docking_joystick2 <= (others => '1');
+ 		docking_joystick3 <= (others => '1');

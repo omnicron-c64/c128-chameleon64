@@ -317,8 +317,8 @@ rtc_cs<='0';
 	
 	myIO : entity work.chameleon_io
 	generic map (
-		enable_docking_station => true,
-		enable_docking_irq => true,
+		enable_docking_station => false,   -- no docking station in cartridge mode
+		enable_docking_irq => false,
 		enable_c64_joykeyb => false,  -- the bus now carries the C64 core's SID/CIA accesses
 		enable_c64_4player => false,
 		enable_raw_spi => true,
@@ -439,7 +439,7 @@ rtc_cs<='0';
 		clk => clk_100,
 		reset_n => reset_n,
 		ena_1mhz => ena_1mhz,
-		ir_data => ir_data,
+		ir_data => '1',   -- CDTV IR remote decoder dropped to save logic
 		button_menu_n => usart_cts,
 		button_freeze_n => freeze_n,
 		button_reset_n => button_reset_n,
