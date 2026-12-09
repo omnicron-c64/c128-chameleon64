@@ -28,6 +28,29 @@ standalone mode.**
 - **PAL/NTSC is detected** from the C64's own clock (drive speed, VIC-II timing, TOD); there is no setting.
 - **Settings files**: `C128.CFG` is loaded at boot; Save/Load Settings use `SET1-4.CFG`.
 
+## Keyboard
+
+The C64 keyboard has none of the C128's extra keys. They come from a **PS/2 keyboard** on the Chameleon,
+or from **CTRL + C= + a third key** on the C64 keyboard (hold CTRL and C=, then press the key; while the
+combination is held, the three keys are hidden from the program).
+
+| C128 key | PS/2 keyboard | C64 keyboard |
+|---|---|---|
+| ESC | `` ` `` (left of 1) | CTRL + C= + E |
+| TAB | Tab | CTRL + C= + T |
+| HELP | F12 | CTRL + C= + H |
+| ALT | Insert | CTRL + C= + A |
+| LINE FEED | End | CTRL + C= + L |
+| NO SCROLL | Scroll Lock | CTRL + C= + S |
+| CAPS LOCK (toggles) | Caps Lock | CTRL + C= + C |
+| 40/80 DISPLAY (toggles) | - (use the OSD "40/80 key" option) | CTRL + C= + 8 |
+
+- **40/80**: the C128 reads it at reset, as on the real machine (40 = VIC-II, 80 = VDC); the video output
+  follows it at once. The OSD option and CTRL + C= + 8 do the same thing.
+- **Not available**: the C128's numeric keypad and the separate cursor keys above it (the PS/2 keypad is
+  the core's joystick emulation). The normal C64 cursor keys work.
+- The other PS/2 keys follow the usual MiST/Chameleon C64 mapping.
+
 ## SD card
 
 FAT16 or FAT32 (not exFAT), in the first partition or without a partition table.
