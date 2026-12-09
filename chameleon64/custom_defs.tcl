@@ -13,3 +13,5 @@ set_global_assignment -name ON_CHIP_BITSTREAM_DECOMPRESSION ON
 # Keep the CPLD mux outputs in I/O registers (placement-independent pin timing)
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to mux[*]
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to mux_clk
+# mux_d carries IEC/SPI data to the CPLD; without this real-drive burst transfers depend on the fit
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to mux_d[*]
