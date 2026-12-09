@@ -1,176 +1,92 @@
-# kawari-chameleon64
+# c128-chameleon64
 
-A C64 core for the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) that runs **plugged into a real C64's
-cartridge port** and replaces its video chip with the [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari)
-by Randy Rossi, including the Kawari 1.20 extensions (64 KB video RAM, 80 columns, hires modes, palette,
-hardware math, block copy/fill, DMA, the blitter, enhanced multicolor and the 6502 co-processor).
+A **Commodore 128** core for the **Turbo Chameleon 64 V1**, running **plugged into a real C64's cartridge
+port**. The FPGA provides the C128 (8502, MMU 8722, VIC-II, VDC 80 columns, Z80, 128 KB RAM, 1571 drive);
+the real C64 provides its **SID** and **CIA 1/2**, its keyboard and joysticks. The picture comes from the
+Chameleon's VGA output.
 
-It is built on [c64-chameleon64](https://github.com/omnicron-c64/c64-chameleon64) (the MiST C64 core on the
-Chameleon with DeMiSTify); that core's description and build steps follow further down. For a standalone
-Chameleon C64 core, use c64-chameleon64.
+Tested on a PAL C64G and an NTSC C64 (board 250407 rev A). **The real C64 is required: there is no
+standalone mode.**
 
-## How it works
+## Features
 
-- **The real C64 is required - there is no standalone mode.** Unlike c64-chameleon64, this core does not
-  run on its own or in the docking station: it uses the C64's own **SID** and **CIA 1/2** over the cartridge
-  bus, and its keyboard and joysticks. The **REU** and the **1541** stay in the FPGA.
-- The FPGA C64 runs **one cycle per real phi2**: a PLL on the C64 dot clock (x4) locks the core to the
-  machine, 32 ticks per cycle. SID and CIA accesses go out on the real bus in the same cycle; the real
-  VIC-II is blanked so BA stays high, and the picture comes from the Chameleon's VGA output.
-- **VIC-II Kawari** (`rtl/kawari`, from the vicii-kawari project) replaces the VIC-II. The CPU's RDY is the
-  Kawari BA, sampled once per cycle; real /IRQ and /NMI from the cartridge port are combined with the
-  Kawari IRQ.
-- **64 KB Kawari video RAM in SDRAM** (bank 3), served by a per-slot "B access" in `rtl/mist/sdram.v`
-  next to the C64's own accesses: display fetches, the CPU ports, copy/fill/DMA and the blitter. The port
-  side keeps a write queue (adjacent bytes are written as pairs), read-ahead copies for the CPU ports and
-  the blitter, and borrows refresh slots while the refresh budget allows.
-- **6502 co-processor** (Kawari 1.20, overlay registers `$20-$2B`): a second 6502 (Arlet Ottens'
-  `cpu6502`, as in vicii-kawari) runs from the video RAM. Since that RAM is in SDRAM, the co-processor
-  works through a 4 KB write-through cache with 8-byte lines (`rtl/kawari/coproc_sdram.v`). Misses fill a
-  line with several reads in flight on the video RAM port, and writes from the C64 side (CPU ports,
-  copy/fill/DMA, blitter) invalidate the lines they touch. Speed settings 0-3 measure about
-  15.8 / 10.5 / 6.3 / 3.5 MHz on a loop that stays in the cache.
-- **Enhanced multicolor** (Kawari 1.20): with `$D037 = $E0` and hires off, multicolor characters take
-  their colours from eight 4-entry palettes in overlay registers `$D0-$DF`.
-- Built with `WITH_EXTENSIONS`, `WITH_RAM`, `HIRES_MODES`, `WITH_BLITTER` and `WITH_CPU_COPROC` (registers
-  report version 1.20). There is no FPGA SID; the C64's SID plays.
+- **C128 mode**: BASIC 7.0 on the VIC-II (40 columns) and the **VDC** (80 columns, 64 KB VRAM in SDRAM),
+  2 MHz via `$D030`, MMU 8722 banking, the extra C128 keys (PS/2 keyboard, or CTRL+C= combinations on the
+  C64 keyboard: ESC, TAB, HELP, ALT, LINE FEED, NO SCROLL, 40/80, CAPS).
+- **Z80 and CP/M Plus**: the Z80 boots first and hands over to the 8502 as on a real C128; CP/M Plus
+  (28 May 87) boots from the internal drive or a real 1571, in 40 or 80 columns.
+- **C64 mode** (GO64, C= at reset, or the OSD "Start in" option).
+- **Internal 1571/1541** (D64/D71/G64, both sides), at exactly 1.000 MHz, with **burst mode** in C128 mode.
+  Changing its ID or type in the OSD takes effect at once.
+- **Chameleon IEC socket** for real drives, including **1571 burst** (fast serial over SRQ). The internal
+  drive talks to the computer only; real drives on the socket work alongside it.
+- **Cartridges** (.CRT): normal 8K/16K/Ultimax, Simons' BASIC, Ocean, Fun Play, Super Games, System 3,
+  Dinamic, Magic Desk, EasyFlash, and C128 function ROMs (external .CRT or internal .BIN).
+- **Freezers** with the Chameleon freeze button: **Action Replay**, **Retro Replay** and
+  **Super Snapshot V5** (fastload, freeze/resume, snapshots, copy between drives).
+- **REU** up to 16 MB, **Ultimate Command Interface** (DOS target, served from the SD card).
+- **PAL/NTSC is detected** from the C64's own clock (drive speed, VIC-II timing, TOD); there is no setting.
+- **Settings files**: `C128.CFG` is loaded at boot; Save/Load Settings use `SET1-4.CFG`.
 
-## Status
+## SD card
 
-- The **Kawari Inside** demo runs from start to finish: 80 columns, 320x200x16, 640x200x16/x4, custom
-  palette, the DMA falcon animation, the hardware-math Mandelbrot and the blitter segment (no flicker,
-  then the credits).
-- Plain C64 software runs as on a VIC-II: Edge of Disgrace (including the disk swap), Super Snapshot V5
-  with its fast loader, and the VICE test programs `bascan`, `spritesteal`, `phi1timing`,
-  `cia-int`/`irqnmi` (new CIAs) and `irqdma`.
-- Blitter speed on hardware (PAL, display on, measured with CIA 2 timers): 32 KB fill 3.4 ms,
-  120x120 copy blit 3.3 ms, 100x59 transparent blit 2.3 ms.
-- Co-processor software runs on hardware: the Kawari patched **Super Mario Bros.**
-  ([vicii-kawari-smb](https://github.com/randyrossi/vicii-kawari-smb), with its enhanced multicolor title
-  screen) at full speed with music, and the Kawari version of **Elite**.
+FAT16 or FAT32 (not exFAT), in the first partition or without a partition table.
 
-### Tested hardware
+| File | |
+|---|---|
+| `C128.ROM` | **required**, loaded at boot (see below) |
+| `C128.CFG`, `SET1.CFG` ... `SET4.CFG` | blank 512-byte files: the core can overwrite files but cannot create them |
 
-So far the core has only been tested on **one PAL C64G** (with 8521 CIAs). The clock lock and the bus
-timing (when the core drives and samples the cartridge port within each cycle) were measured and tuned on
-that machine. Expect timing problems on:
+**No ROMs are included.** `C128.ROM` (122,880 bytes) is built from your own ROM dumps, in this order:
 
-- **NTSC** machines (different dot clock and line timing, not tested at all),
-- **older C64s and other board revisions**, including shortboards, whose bus timing and cartridge-port
-  signals can differ.
+| Offset | Size | Contents |
+|---|---|---|
+| `$00000` | 8 KB | C64 BASIC |
+| `$02000` | 8 KB | C64 KERNAL |
+| `$04000` | 16 KB | 1541 DOS ROM |
+| `$08000` | 16 KB | C128 KERNAL (`$C000-$FFFF`) |
+| `$0C000` | 16 KB | C128 BASIC LO |
+| `$10000` | 16 KB | C128 BASIC HI |
+| `$14000` | 8 KB | C128 character ROM |
+| `$16000` | 32 KB | 1571 DOS ROM |
 
-Reports from other machines are welcome.
+The first 32 KB is the usual MiST/Chameleon `C64.ROM`. A JiffyDOS set (C64, C128 and 1571 JiffyDOS
+ROMs in the same layout) can be loaded with **Load C128 ROM**.
 
-## Building
+## Flashing
 
-Follow the c64-chameleon64 steps under *Building* below (DeMiSTify checkout and patches, submodules and
-the `mist-modules` patch), then compile the Chameleon project with Quartus II 13.1:
+Flash `c128-chameleon64.rbf` to a free slot with `chacocmd --flashrbf <slot> <file>` (the SD card must
+be out; start from the menu core). The menu shows the file name up to the first dot, so name the file
+without dots in the version (for example `C128 v0-6f9.rbf`).
 
-```
-cd chameleon64
-quartus_sh --flow compile c64_chameleon64
-```
+## OSD
 
-(`chameleon64/build.sh` does the same on the author's build machine.) Flash
-`chameleon64/output_files/c64_chameleon64.rbf` with `chacocmd --flashrbf <slot>` after `chacocmd --start 0`,
-with the SD card removed.
-
-## USB tools
-
-`tools/c64cart_basload.ps1` writes tokenised BASIC into the running core over USB and types into the
-keyboard buffer; `tools/c64cart_bus.ps1` reads and writes the real C64 bus through the core's debug window.
-Both call `chacocmd.exe`: set `CHACOCMD` to its full path or put it on the PATH. Don't poll USB while a
-timing-sensitive program runs - the debug reads disturb its bus accesses.
-
----
-
-# Base core: c64-chameleon64
-
-This part describes the parent core, kept for its build steps and background. In kawari-chameleon64:
-
-- there is **no standalone or docking-station mode** - the core needs the C64;
-- the **CIAs are the C64's own** (the FPGA CIAs were removed), so the `mos6526.v` / dd0dtest work below
-  does not apply here;
-- there is **no FPGA SID** (the C64's SID plays), so the SID notes below don't apply either;
-- **Turbo, UCI and the freezer cartridges** are inherited but have not been tested on the cartridge bus.
-
-The MiST C64 core (mist-devel/c64, itself derived from the MiSTer C64 core and Peter Wendrich's FPGA-64)
-ported to the **Turbo Chameleon 64 V1** (Cyclone III EP3C25) with [DeMiSTify](https://github.com/robinsonb5/DeMiSTify),
-plus Ultimate 64-style extras.
-
-## Features added for the Chameleon
-
-- **Chameleon V1 board support** via DeMiSTify (832 controller CPU, OSD, SD card), standalone with the
-  joystick adapter/docking station, or on a real C64's cartridge port using its keyboard and joysticks
-  (c64-chameleon64 only; kawari-chameleon64 always runs on the C64).
-- **1541 DOS ROM in SDRAM** (frees 16 M9K blocks), with dedicated SDRAM slots and a sector splitter for the
-  DeMiSTify SD protocol.
-- **Turbo 2x** (System menu): `Off` / `Software ($D030/31)` / `On`.
-  - extra CPU cycle in the free CPU4-7 SDRAM slot (whole screen, not just the border)
-  - I/O accesses (VIC-II, SID, CIAs, colour RAM, cartridge I/O) always get a full 1 MHz cycle
-  - 1 MHz while the drive motor runs and on serial-bus activity (fastloaders stay exact)
-  - C128 `$D030` bit and U64-style `$D031` register in Software mode
-- **Ultimate UCI** (`$DF1C-$DF1F`, System menu) with ID `$C9`; local palette commands (target `$F0`).
-- **UCI DOS** (target `$01`) served by the 832 firmware from the SD card: IDENTIFY, OPEN/CLOSE (read only),
-  READ_DATA, FILE_INFO, CHANGE_DIR, GET_PATH, OPEN_DIR/READ_DIR and LOAD_REU. The virtual root holds
-  `/SD`, `/Usb0` (both the SD card) and `/Flash` (the SD folder `Flash`), so software written for the
-  Ultimate finds its usual paths. LOAD_REU streams through a 512-byte FIFO that the firmware paces, so
-  loads stay intact while a program keeps the REU busy (Dragon's Lair FMV plays all scenes).
-- **SID wave tables compressed** (deduplicated 16-byte blocks + index ROM, bit-exact) to free block RAM
-  for the larger firmware.
-- **Palette RAM** with a custom slot and **.vpl** (VICE palette) loading from the menu.
-- **Freezer cartridges**: Action Replay, Super Snapshot V5, Final Cartridge III, Retro Replay, Epyx FastLoad
-  (fixes: cartridge SDRAM requests limited to C64 slots, Ultimax write protection from upstream MiSTer,
-  SID bus-latch decay so `$D600` reads `$00` on a C64).
-- **Empty drive** behaves like a real 1541 (no SYNC) - `74, DRIVE NOT READY`.
-- **CIA interrupt timing** passes VICE `dd0dtest` in both CIA modes - see below.
-- **Buttons**: left = menu, middle = cartridge freeze, right = C64 reset (keeps settings and mounted disk),
-  middle + right held = back to the Chameleon menu (slot 0).
-- **USB debugging** with `chacocmd` while the core runs (pwsoft `chameleon_usb.vhd`):
-  - `--addr 0x0000 --len N --dumpmem|--readmem|--writemem` - C64 RAM
-  - `--addr 0x40000000 --len 0x100 --dumpmem` - debug window: byte 2 = CPU `$01`, 3 = cart/EXROM/GAME,
-    4-5 = turbo cycles per frame, 6 = IEC hold/turbo state, other even/odd pairs = live CPU address samples
-  - write `0x40000010`: turbo override (0 menu, 1 off, 2 on, 3 software)
-  - **flash only after `chacocmd --start 0`**, with the SD card removed
-
-## CIA accuracy: dd0dtest passes
-
-The CIA model this core inherits from MiST/MiSTer (`rtl/mos6526.v`) has long carried the note
-"passes all CIA tests from VICE, except dd0dtest". Wilfred Bos's
-[dd0dtest](https://github.com/libsidplayfp/VICE-testprogs/tree/master/CIA/dd0dtest) checks, cycle by
-cycle, what `$DD0D` (the interrupt control register) returns and when the NMI fires while instructions
-read and write it - including read-modify-write instructions such as `INC $DD0D,X`.
-
-As of v0.2.1 it **passes completely in both CIA modes** on a Chameleon V1 (verified on hardware):
-
-| Mode | Fixed cases | Change |
-|------|-------------|--------|
-| New (8521) | `$17`, `$18`, `$19` | A `$DD0D` read keeps its clear active through the next cycle: an interrupt arriving then sets ICR bit 7 but asserts /IRQ one cycle later (never, if a further read acknowledges it). ICR bit 7 is its own latch, and flags cleared by a read stay visible on the next read. |
-| Old (6526) | `$11` | When `$DD0D` is written in two consecutive cycles (read-modify-write), the second write changes the interrupt mask immediately, before the CPU samples the interrupt line. |
-
-Each change is gated to its own CIA mode. The behaviour follows Dag Lem's
-[reDIP-CIA](https://github.com/daglem/reDIP-CIA) (`cia_interrupt.sv`); every case was compared with
-reDIP in bus-level simulation (Icarus Verilog against reDIP's Verilator model) and then run on hardware,
-where a CPU cycle trace captured over USB showed the failing cycles. The fixes are plain RTL in
-`rtl/mos6526.v`, so they should carry over to other cores that use this CIA model.
+- **Video**: scandoubler effects, VIC-II variant, tape progress, 40/80 key, palette.
+- **System**: start in C128/C64 mode, internal drive enable/type/ID, IEC socket (real drives), disk
+  write protect, turbo, REU size, Ultimate Command Interface.
+- Reset, full reset, reset & detach cartridge; F3 loads a ROM set, F2 PRG/CRT/TAP/REU, F6 an internal
+  function ROM.
 
 ## Building
 
-Requires Quartus II 13.1 (Cyclone III) and the DeMiSTify toolchain (vbcc / EightThirtyTwo).
+Quartus II 13.1 (Cyclone III). `chameleon64/build.sh` builds the firmware and the core;
+`chameleon64/output_files/c64_chameleon64.rbf` is the result. The generic `DEBUG_WINDOW` in
+`rtl/mist/c64_mist.vhd` (on by default) exposes a USB debug window at `0x40000000`
+(`chacocmd --addr 0x40000000 --len 0x40 --dumpmem`).
 
-```
-git clone https://github.com/robinsonb5/DeMiSTify.git ../DeMiSTify
-cd ../DeMiSTify && git checkout 4a073448b16446d642b887b9276852259f5efddf && git submodule update --init --recursive
-git apply ../c64-chameleon64/patches/demistify-chameleon-c64.patch
-cd ../c64-chameleon64 && ln -s ../DeMiSTify DeMiSTify
-git submodule update --init --recursive
-git -C rtl/mist/mist-modules apply ../../../patches/mist-modules-uci.patch
-make BOARDS=chameleon64 firmware init compile
-```
+## Credits
 
-Output: `chameleon64/output_files/c64_chameleon64.rbf` - flash with
-`chacocmd --flashrbf <slot> c64_chameleon64.rbf`. The SD card needs `C64.ROM` (32 KB: BASIC + KERNAL + 1541 DOS).
+- **C64 core**: the [MiST C64 core](https://github.com/mist-devel/c64) (fpga64 by Peter Wendrich, MiST
+  port by Gyorgy Szombathelyi and others), on the Chameleon through
+  [DeMiSTify](https://github.com/robinsonb5/DeMiSTify) by Alastair M. Robinson, via
+  [c64-chameleon64](https://github.com/omnicron-c64/c64-chameleon64) and
+  [kawari-chameleon64](https://github.com/omnicron-c64/kawari-chameleon64).
+- **C128 parts**: MMU 8722, VDC, 1571 logic and Z80 integration from
+  [C128_MiSTer](https://github.com/eriks5/C128_MiSTer) by Erik Scheffers; T80 by Daniel Wallner and others.
+- **VIC-II**: [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari) by Randy Rossi (extensions off).
 
-## License
+## Licence
 
-GPL, as the original C64 core and DeMiSTify. `chameleon64/chameleon_usb.vhd` is LGPL (Peter Wendrich, fpga_examples).
+The MiST C64 core and this port are under the GNU GPL v3 (`LICENSE`). The C128_MiSTer sources have no
+licence file upstream; their terms are being confirmed with the author. Other parts keep their own
+licences as noted in their source files.
