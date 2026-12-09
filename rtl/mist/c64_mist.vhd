@@ -762,6 +762,11 @@ end component progressbar;
 	signal ypbpr          : std_logic;
 	signal no_csync       : std_logic;
 	signal ntsc_init_mode : std_logic := '0';
+	signal ntsc_div   : unsigned(15 downto 0) := (others => '0');
+	signal ntsc_win   : std_logic := '0';
+	signal ntsc_win_s : std_logic_vector(2 downto 0) := "000";
+	signal ntsc_cnt   : unsigned(17 downto 0) := (others => '0');
+	signal ntsc_det   : std_logic := '0';   -- the real C64 is NTSC (measured)
 	signal ntsc_init_mode_d: std_logic;
 	signal ntsc_init_mode_d2: std_logic;
 	signal ntsc_init_mode_d3: std_logic;
@@ -1305,14 +1310,23 @@ begin
 				erase_cartram <= '1';
 			end if;
 
-			-- start RAM erasing
-			if erasing='0' and force_erase = '1' then
+			-- start RAM erasing (never during a download: erase and download share
+			-- ioctl_load_addr, and the erase pattern would overwrite the file)
+			if erasing='0' and force_erase = '1' and ioctl_download = '0' then
 				erasing <='1';
 				ioctl_load_addr <= (others => '0');
 			end if;
 
-			-- RAM erasing control
-			if erasing = '1' and mist_cycle = '1' and mist_cycleD = '1' then
+			-- a ROM/CRT/function ROM download abandons an erase still running from
+			-- power-on (seen on an NTSC C64: the boot ROM load overlapped it and the
+			-- ROM area got the erase pattern). These downloads reset the machine,
+			-- and that reset erases again afterwards.
+			if erasing = '1' and ioctl_download = '1' and (ioctl_index = FILE_BOOT or
+			   ioctl_index = FILE_ROM or ioctl_index = FILE_CRT or ioctl_index = FILE_IFR) then
+				erasing <= '0';
+				ioctl_ram_wr <= '0';   -- drop a pending pattern write
+			elsif erasing = '1' and mist_cycle = '1' and mist_cycleD = '1' and ioctl_download = '0' then
+				-- RAM erasing control
 				ioctl_bs <= "01";
 				-- erase up to 0xFFFF
 				if ioctl_load_addr(17 downto 0) = "10"&x"0000" then   -- C128: both 64K banks
@@ -1379,7 +1393,30 @@ begin
 	-- don't enable pll reconfig until the initial ROM loaded or in middle of a download
 	pll_reconfig_ena <= not ioctl_download and rom_loaded;
 
-	ntsc_init_mode <= st_ntsc;
+	-- PAL/NTSC comes from the real C64: its dot clock drives clk_c64 (PAL 31.52 MHz,
+	-- NTSC 32.72 MHz). Count clk_c64 ticks per 65536 ticks of the Chameleon's own
+	-- 32.000 MHz clock: PAL ~64550, NTSC ~67010. The OSD setting is not used, so
+	-- the drive speed correction, VIC timing and audio rate always match the machine.
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			ntsc_div <= ntsc_div + 1;
+			if ntsc_div = x"FFFF" then ntsc_win <= not ntsc_win; end if;
+		end if;
+	end process;
+	process(clk_c64)
+	begin
+		if rising_edge(clk_c64) then
+			ntsc_win_s <= ntsc_win_s(1 downto 0) & ntsc_win;
+			if ntsc_win_s(2) /= ntsc_win_s(1) then
+				if ntsc_cnt > 65536 then ntsc_det <= '1'; else ntsc_det <= '0'; end if;
+				ntsc_cnt <= (others => '0');
+			else
+				ntsc_cnt <= ntsc_cnt + 1;
+			end if;
+		end if;
+	end process;
+	ntsc_init_mode <= ntsc_det;
 
 	pll_rom_pal : entity work.rom_reconfig_pal
 	port map(
@@ -1622,7 +1659,7 @@ begin
 		aright => AUDIO_R
 	);
 
-	c64_clk_rate <= 31520000 when st_ntsc = '0' else 32720000;
+	c64_clk_rate <= 31520000 when ntsc_det = '0' else 32720000;
 	my_i2s : i2s
 	port map (
 		clk => clk_c64,
@@ -2354,6 +2391,8 @@ begin
 							dbg_rd <= dbg_fs(7 downto 0);      -- SRQ bus falling edges (C128 side)
 						elsif DBG_ADDR(7 downto 0) = x"47" then
 							dbg_rd <= std_logic_vector(dbg_dfclk_cnt);   -- drive fclk out falling edges
+						elsif DBG_ADDR(7 downto 0) = x"4A" then
+							dbg_rd <= "000000" & st_ntsc & ntsc_det;   -- OSD NTSC setting, measured NTSC
 						elsif DBG_ADDR(7 downto 0) = x"48" then
 							dbg_rd <= std_logic_vector(echo_clk);   -- socket CLK echo delay (clk_c64 cycles)
 						elsif DBG_ADDR(7 downto 0) = x"49" then
