@@ -212,7 +212,7 @@ variable s: string(1 to DRIVE_N*54);
 begin
 	for i in 0 to DRIVE_N-1 loop
 		--P3Oab(cd,ef,gh)...
-		s(i*54+1 to i*54+54):="P3O"&character'val(i*2+97)&character'val(i*2+98)&",Internal drive,Enable,Enable if mounted,Disable;";
+		s(i*54+1 to i*54+54):="P2O"&character'val(i*2+97)&character'val(i*2+98)&",Internal drive,Enable,Enable if mounted,Disable;";
 	end loop;
 	return s;
 end function;
@@ -237,31 +237,25 @@ constant CONF_STR : string :=
 	SEP&
 	"TH,Play/Stop TAP;"&
 	SEP&
-	"P1,Profiles;"&
-	"P1I,PAL Breadbin,0x00002000,0xc000e014;"&
-	"P1I,NTSC Breadbin,0x0002004,0xc000e014;"&
-	"P1I,PAL C64C,0x80006010,0xc000e014;"&
-	"P1I,NTSC C64C,0x80006014,0xc000e014;"&
-	"P2,Video & Audio;"&
-	"P2O89,Scandoubler Fx,None,CRT 25%,CRT 50%,CRT 75%;"&
-	"P2O2,Video standard,PAL,NTSC;"&
-	"P2OUV,VIC-II variant,656x,856x,early 856x;"&
-	"P2OI,Tape sound,Off,On;"&
-	"P2OJ,Tape progress,Off,On;"&
-	"P2ODF,SID,6581 Mono,6581 Stereo,8580 Mono,8580 Stereo,Pseudo Stereo;"&
-	"P2O6,Audio filter,On,Off;"&
-	"P2O7,40/80 key (output),40 VIC,80 VDC;"&
-	"P2OXZ,Palette,Colodore,Ultimate,Pepto-PAL,Vice,Vice6569R1,Vice6569R5,Vice8565R2,Lemon64;"&
-	"P3,System;"&
-	"P3OC,Start in,C128 mode,C64 mode;"&
+	-- No SID, audio filter, tape sound, video standard or profile options: the real
+	-- C64's SID plays (the FPGA SID and audio pins are unused) and PAL/NTSC is
+	-- measured from the C64's clock. Their status bits (2, 6, 13-15, 18) stay free.
+	"P1,Video;"&
+	"P1O89,Scandoubler Fx,None,CRT 25%,CRT 50%,CRT 75%;"&
+	"P1OUV,VIC-II variant,656x,856x,early 856x;"&
+	"P1OJ,Tape progress,Off,On;"&
+	"P1O7,40/80 key (output),40 VIC,80 VDC;"&
+	"P1OXZ,Palette,Colodore,Ultimate,Pepto-PAL,Vice,Vice6569R1,Vice6569R5,Vice8565R2,Lemon64;"&
+	"P2,System;"&
+	"P2OC,Start in,C128 mode,C64 mode;"&
 	ST1541&
-	"P3Ok,Internal drive type,1571,1541;"&
-	"P3Olm,Internal drive ID,8,9,10,11;"&
-	"P3On,IEC socket (real drives),Off,On;"&
-	"P3OG,Disk Write,Enable,Disable;"&
-	"P3OAB,Turbo 2x,Off,Software ($D030/31),On;"&
-	"P3OKM,REU,Off,512K,1MB,2MB,4MB,8MB,16MB;"&
-	"P3Oi,Ultimate UCI,Off,On;"&
+	"P2Ok,Internal drive type,1571,1541;"&
+	"P2Olm,Internal drive ID,8,9,10,11;"&
+	"P2On,IEC socket (real drives),Off,On;"&
+	"P2OG,Disk Write,Enable,Disable;"&
+	"P2OAB,Turbo 2x,Off,Software ($D030/31),On;"&
+	"P2OKM,REU,Off,512K,1MB,2MB,4MB,8MB,16MB;"&
+	"P2Oi,Ultimate UCI,Off,On;"&
 	SEP&
 	"T1,Reset;"&
 	"Tj,Full Reset (VIC-II too);"&
@@ -987,13 +981,13 @@ begin
 	st_uci              <= status(44);
 	st_reu              <= status(22 downto 20);
 	st_tape_progress    <= status(19);
-	st_tape_sound       <= status(18);
+	st_tape_sound       <= '0';   -- no FPGA audio output
 	st_tap_play_btn     <= status(17);
 	st_disk_readonly    <= status(16);
-	st_sid_mode         <= status(15 downto 13);
+	st_sid_mode         <= "000";   -- mono: $D420-$D43F always reach the real SID
 	st_turbo            <= status(11 downto 10);
 	st_scandoubler_fx   <= status(9 downto 8);
-	st_audio_filter_off <= status(6);
+	st_audio_filter_off <= '0';
 	st_palette          <= unsigned(status(35 downto 33));
 	st_detach_cartdrige <= status(5);
 	st_cia_mode         <= '0';   -- status(4) is free (was the unused CIA Model option)
@@ -2391,11 +2385,12 @@ begin
 							dbg_rd <= dbg_fs(7 downto 0);      -- SRQ bus falling edges (C128 side)
 						elsif DBG_ADDR(7 downto 0) = x"47" then
 							dbg_rd <= std_logic_vector(dbg_dfclk_cnt);   -- drive fclk out falling edges
-						elsif DBG_ADDR(7 downto 0) = x"4A" then
-							dbg_rd <= "000000" & st_ntsc & ntsc_det;   -- OSD NTSC setting, measured NTSC
-						elsif DBG_ADDR(7 downto 0) = x"48" then
+						-- ($48-$4F belong to the Z80 debug range above)
+						elsif DBG_ADDR(7 downto 0) = x"2F" then
+							dbg_rd <= "000000" & st_ntsc & ntsc_det;   -- old OSD NTSC bit, measured NTSC
+						elsif DBG_ADDR(7 downto 0) = x"2D" then
 							dbg_rd <= std_logic_vector(echo_clk);   -- socket CLK echo delay (clk_c64 cycles)
-						elsif DBG_ADDR(7 downto 0) = x"49" then
+						elsif DBG_ADDR(7 downto 0) = x"2E" then
 							dbg_rd <= std_logic_vector(echo_dat);   -- socket DATA echo delay
 						elsif DBG_ADDR(7 downto 0) = x"3D" then
 							dbg_rd <= vram_misalign;   -- SDRAM accesses that started off a slot boundary
