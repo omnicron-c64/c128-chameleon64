@@ -1252,17 +1252,33 @@ begin
 			-- PRG system variable updating control
 			if prg_reg_update = '1' and mist_cycle = '1' and mist_cycleD = '1' then
 				ioctl_bs <= "01";
-				case ioctl_load_addr(7 downto 0) is
-				when x"2b"|x"ac" => prg_data <= prg_start(7 downto 0); ioctl_ram_wr <= '1';
-				when x"2c"|x"ad" => prg_data <= prg_start(15 downto 8); ioctl_ram_wr <= '1';
-				when x"2d"|x"2f"|x"31"|x"ae" => prg_data <= prg_end(7 downto 0); ioctl_ram_wr <= '1';
-				when x"2e"|x"30"|x"32"|x"af" => prg_data <= prg_end(15 downto 8); ioctl_ram_wr <= '1';
-				when others => ioctl_load_addr <= ioctl_load_addr + 1;
-				end case;
+				if cart_c128n = '0' then
+					-- C128 mode, BASIC 7.0: the program start ($2D/$2E) is left alone, the
+					-- end of program text is at $1210/$1211; $AC-$AF = load start/end
+					case ioctl_load_addr(15 downto 0) is
+					when x"00ac" => prg_data <= prg_start(7 downto 0); ioctl_ram_wr <= '1';
+					when x"00ad" => prg_data <= prg_start(15 downto 8); ioctl_ram_wr <= '1';
+					when x"00ae"|x"1210" => prg_data <= prg_end(7 downto 0); ioctl_ram_wr <= '1';
+					when x"00af"|x"1211" => prg_data <= prg_end(15 downto 8); ioctl_ram_wr <= '1';
+					when x"00b0" => ioctl_load_addr <= x"001210";
+					when others => ioctl_load_addr <= ioctl_load_addr + 1;
+					end case;
+					if ioctl_load_addr(15 downto 0) = x"1212" then
+						prg_reg_update <= '0';
+					end if;
+				else
+					case ioctl_load_addr(7 downto 0) is
+					when x"2b"|x"ac" => prg_data <= prg_start(7 downto 0); ioctl_ram_wr <= '1';
+					when x"2c"|x"ad" => prg_data <= prg_start(15 downto 8); ioctl_ram_wr <= '1';
+					when x"2d"|x"2f"|x"31"|x"ae" => prg_data <= prg_end(7 downto 0); ioctl_ram_wr <= '1';
+					when x"2e"|x"30"|x"32"|x"af" => prg_data <= prg_end(15 downto 8); ioctl_ram_wr <= '1';
+					when others => ioctl_load_addr <= ioctl_load_addr + 1;
+					end case;
 
-				-- finish at $100
-				if ioctl_load_addr(15 downto 0) = x"0100" then
-					prg_reg_update <= '0';
+					-- finish at $100
+					if ioctl_load_addr(15 downto 0) = x"0100" then
+						prg_reg_update <= '0';
+					end if;
 				end if;
 			end if;
 
