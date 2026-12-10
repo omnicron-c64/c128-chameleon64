@@ -365,6 +365,7 @@ architecture rtl of fpga64_sid_iec is
 	signal vicDataX: unsigned(7 downto 0);
 	signal xkeys: std_logic_vector(23 downto 0);
 	signal x_pb: std_logic_vector(7 downto 0);
+	signal c128kp: std_logic;   -- C128 mode (also CP/M): PS/2 keypad and arrows are C128 keys
 	signal caps_n: std_logic;
 	signal romA: unsigned(16 downto 0);
 	signal dma_active: std_logic;
@@ -374,6 +375,7 @@ architecture rtl of fpga64_sid_iec is
 	signal cmb_snoop: std_logic;
 	signal t4080: std_logic;
 	signal tcaps: std_logic;
+	signal klock: std_logic;   -- keypad lock on: $D02F bit 7 reads 0 (normally 1)
 	signal caps_all_n: std_logic;
 	signal d4080_all_n: std_logic;
 	-- VDC video only while it makes a sane frame (else the VIC, so the OSD stays visible)
@@ -1582,7 +1584,7 @@ begin
 			end if;
 		end if;
 	end process;
-	vicDataX <= unsigned(std_logic_vector'("11111" & d02f)) when busAddr(5 downto 0) = "101111" else
+	vicDataX <= unsigned(std_logic_vector'((not klock) & "1111" & d02f)) when busAddr(5 downto 0) = "101111" else
 	            unsigned(std_logic_vector'("111111" & d030)) when busAddr(5 downto 0) = "110000" else
 	            vicData;
 	vicAddr(13 downto 0) <= unsigned(kaw_vaddr);
@@ -1787,6 +1789,7 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 			reset_key => reset_key,
 			restore_key => restore_key_ps2,
 			tapPlayStopKey => tap_playstop_key,
+			c128kp => c128kp,
 			disk_num => disk_num,
 
 			backwardsReadingEnabled => '1'
@@ -2064,6 +2067,7 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 			clk => clk32,
 			theScanCode => theScanCode,
 			newScanCode => newScanCode,
+			c128kp => c128kp,
 			keys => xkeys,
 			caps_n => caps_n
 		);
@@ -2092,13 +2096,16 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 			clk   => clk32,
 			reset => reset,
 			snoop => cmb_snoop,
+			c128kp => c128kp,
 			pa    => cia1_pao,
 			q     => std_logic_vector(ext_q),
 			keys  => cmb_keys,
 			t4080 => t4080,
 			tcaps => tcaps,
+			klock => klock,
 			supp  => cmb_supp
 		);
+	c128kp <= not c128_n;
 	caps_all_n  <= caps_n xor tcaps;
 	d4080_all_n <= d4080_n xor t4080;
 

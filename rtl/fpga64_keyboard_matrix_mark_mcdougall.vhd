@@ -55,7 +55,11 @@ entity fpga64_keyboard_matrix is
 		disk_num : out std_logic_vector(7 downto 0);
 		
 		tapPlayStopKey: out std_logic;
-		
+
+		-- C128 mode: the keypad, keypad Enter and the arrow keys are C128 keys
+		-- (c128_keys) instead of joystick emulation and C64 cursor keys
+		c128kp : in std_logic := '0';
+
 		-- Config
 		-- backwardsReadingEnabled = 1 allows reversal of PIA registers to still work.
 		-- not needed for kernel/normal operation only for some specific programs.
@@ -441,20 +445,20 @@ begin
 					when X"54" => key_at <= not releaseFlag; 
 					when X"55" => key_equal <= not releaseFlag;
 					when X"59" => if extendedFlag = '0' then key_shiftr <= not releaseFlag; end if;
-					when X"5A" => key_Return <= not releaseFlag; 
+					when X"5A" => if extendedFlag = '0' or c128kp = '0' then key_Return <= not releaseFlag; end if;
 					when X"5B" => key_star <= not releaseFlag; 
 					when X"5D" => key_arrowup <= not releaseFlag;
-					when X"6B" => if extendedFlag = '0' then joyKeys(2) <= not releaseFlag; else key_left <= not releaseFlag; end if;
-					when X"6C" => key_home <= not releaseFlag; 
-					when X"66" => key_del <= not releaseFlag; 
-					when X"70" => if extendedFlag = '0' then joyKeys(4) <= not releaseFlag; end if;
-					when X"71" => if extendedFlag = '0' then key_dot <= not releaseFlag; end if;
-					when X"72" => if extendedFlag = '0' then joyKeys(1) <= not releaseFlag; else key_down <= not releaseFlag; end if;
-					when X"74" => if extendedFlag = '0' then joyKeys(3) <= not releaseFlag; else key_right <= not releaseFlag; end if;
-					when X"75" => if extendedFlag = '0' then joyKeys(0) <= not releaseFlag; else key_up <= not releaseFlag; end if;
+					when X"6B" => if c128kp = '0' then if extendedFlag = '0' then joyKeys(2) <= not releaseFlag; else key_left <= not releaseFlag; end if; end if;
+					when X"6C" => if extendedFlag = '1' or c128kp = '0' then key_home <= not releaseFlag; end if;
+					when X"66" => key_del <= not releaseFlag;
+					when X"70" => if extendedFlag = '0' and c128kp = '0' then joyKeys(4) <= not releaseFlag; end if;
+					when X"71" => if extendedFlag = '0' and c128kp = '0' then key_dot <= not releaseFlag; end if;
+					when X"72" => if c128kp = '0' then if extendedFlag = '0' then joyKeys(1) <= not releaseFlag; else key_down <= not releaseFlag; end if; end if;
+					when X"74" => if c128kp = '0' then if extendedFlag = '0' then joyKeys(3) <= not releaseFlag; else key_right <= not releaseFlag; end if; end if;
+					when X"75" => if c128kp = '0' then if extendedFlag = '0' then joyKeys(0) <= not releaseFlag; else key_up <= not releaseFlag; end if; end if;
 					when X"76" => key_runstop <= not releaseFlag;
-					when X"79" => if extendedFlag = '0' then key_plus <= not releaseFlag; end if;
-					when X"7B" => if extendedFlag = '0' then key_minus <= not releaseFlag; end if;
+					when X"79" => if extendedFlag = '0' and c128kp = '0' then key_plus <= not releaseFlag; end if;
+					when X"7B" => if extendedFlag = '0' and c128kp = '0' then key_minus <= not releaseFlag; end if;
 					when X"7C" => if extendedFlag = '0' then key_star <= not releaseFlag; end if;
 					when X"7D" => if extendedFlag = '1' then tapPlayStopKey <= not releaseFlag; end if; -- pg up
 					when others => null;
