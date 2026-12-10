@@ -92,9 +92,20 @@ FAT16 or FAT32 (not exFAT), in the first partition or without a partition table.
 | `C128.ROM` | **required**, loaded at boot (see below) |
 | `C128.CFG`, `SET1.CFG` ... `SET4.CFG` | blank 512-byte files: the core can overwrite files but cannot create them |
 
-**No ROMs are included.** The [Chameleon ROM Tool](https://github.com/omnicron-c64/chameleon-romtool)
-(Windows and Linux) builds `C128.ROM`, stock or JiffyDOS, and checks every image against known-good
-checksums. `C128.ROM` (122,880 bytes) holds, in this order:
+**No ROMs are included.** Use the [Chameleon ROM Tool](https://github.com/omnicron-c64/chameleon-romtool) (Windows `.exe`; on Linux `sh build_linux.sh`) to make it:
+
+1. Pick **C128.ROM**, then **Commodore** or **JiffyDOS**.
+2. **Download stock ROMs** fetches the Commodore ROMs from zimmers.net. For JiffyDOS, buy the ROM
+   images from go4retro (**Buy JiffyDOS...** lists which ones), then **Import ROM files...**.
+   Every image is checked against known-good checksums.
+3. **Build set...** and save it to the root of the SD card as `C128.ROM`.
+
+You can keep more sets next to it, such as `C128JD.ROM` for JiffyDOS (up to 8 letters,
+then `.ROM`). Load one with **F3** ("Load C128 ROM"); the core restarts with it. To keep it, use
+**Save Settings** (one page right of the main menu) to `C128.CFG`: the settings file remembers
+the ROM set. Or rename the set you want to `C128.ROM`.
+
+`C128.ROM` (122,880 bytes) holds, in this order:
 
 | Offset | Size | Contents |
 |---|---|---|
@@ -107,8 +118,9 @@ checksums. `C128.ROM` (122,880 bytes) holds, in this order:
 | `$14000` | 8 KB | C128 character ROM |
 | `$16000` | 32 KB | 1571 DOS ROM |
 
-The first 32 KB is the usual MiST/Chameleon `C64.ROM`. A JiffyDOS set (C64, C128 and 1571 JiffyDOS
-ROMs in the same layout) can be loaded with **Load C128 ROM**.
+The first 32 KB is the usual MiST/Chameleon `C64.ROM`. In C128 mode the core uses the C128
+KERNAL and BASIC; C64 mode uses the C64 BASIC and KERNAL. The internal drive runs the 1541 DOS in
+1541 mode and the 1571 DOS in 1571 mode.
 
 ## Flashing
 
