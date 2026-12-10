@@ -11,8 +11,8 @@ standalone mode.**
 ## Features
 
 - **C128 mode**: BASIC 7.0 on the VIC-II (40 columns) and the **VDC** (80 columns, 64 KB VRAM in SDRAM),
-  2 MHz via `$D030`, MMU 8722 banking, the extra C128 keys (PS/2 keyboard, or CTRL+C= combinations on the
-  C64 keyboard: ESC, TAB, HELP, ALT, LINE FEED, NO SCROLL, 40/80, CAPS).
+  2 MHz via `$D030`, MMU 8722 banking, the extra C128 keys including the numeric keypad (PS/2 keyboard, or CTRL+C=
+  combinations and a keypad lock on the C64 keyboard).
 - **Z80 and CP/M Plus**: the Z80 boots first and hands over to the 8502 as on a real C128; CP/M Plus
   (28 May 87) boots from the internal drive or a real 1571, in 40 or 80 columns.
 - **C64 mode** (GO64, C= at reset, or the OSD "Start in" option).
@@ -31,8 +31,8 @@ standalone mode.**
 ## Keyboard
 
 The C64 keyboard has none of the C128's extra keys. They come from a **PS/2 keyboard** on the Chameleon,
-or from **CTRL + C= + a third key** on the C64 keyboard (hold CTRL and C=, then press the key; while the
-combination is held, the three keys are hidden from the program).
+or, in **C128 mode** (and CP/M), from **CTRL + C= + a third key** on the C64 keyboard: hold CTRL and C=,
+then press the key. While the combination is held, CTRL, C= and the third key are hidden from the program.
 
 | C128 key | PS/2 keyboard | C64 keyboard |
 |---|---|---|
@@ -41,15 +41,28 @@ combination is held, the three keys are hidden from the program).
 | HELP | F12 | CTRL + C= + H |
 | ALT | Insert | CTRL + C= + A |
 | LINE FEED | End | CTRL + C= + L |
-| NO SCROLL | Scroll Lock | CTRL + C= + S |
+| NO SCROLL | Scroll Lock | CTRL + C= + N |
 | CAPS LOCK (toggles) | Caps Lock | CTRL + C= + C |
 | 40/80 DISPLAY (toggles) | - (use the OSD "40/80 key" option) | CTRL + C= + 8 |
+| Numeric keypad 0-9 + - . ENTER | the keypad (C128 mode) | keypad lock: CTRL + C= + K, then 0-9 + - . RETURN |
+| Cursor keys above the keypad | the arrow keys (C128 mode) | keypad lock: CTRL + C= + K, then the cursor keys (SHIFT for up/left) |
 
+- **Keypad lock** (CTRL + C= + K, C128 mode only): while it is on, the top-row 0-9, `+`, `-`, `.` and
+  RETURN are the C128 keypad and the C64 cursor keys are the C128's separate cursor keys. Press
+  CTRL + C= + K again to turn it off; a reset also turns it off. Programs can read it: `$D02F` bit 7
+  reads 0 while the lock is on (1 otherwise, as on a real C128).
+- **PS/2 keypad and arrow keys**: in C128 mode they are the C128 keypad and cursor keys; in C64 mode they
+  are the joystick emulation and the C64 cursor keys, as before.
+- **C64 mode**: the CTRL + C= combinations are off, so the C64 keyboard behaves exactly as on a real C64.
 - **40/80**: the C128 reads it at reset, as on the real machine (40 = VIC-II, 80 = VDC); the video output
-  follows it at once. The OSD option and CTRL + C= + 8 do the same thing.
-- **Not available**: the C128's numeric keypad and the separate cursor keys above it (the PS/2 keypad is
-  the core's joystick emulation). The normal C64 cursor keys work.
+  follows it at once. The OSD option and CTRL + C= + 8 each flip it.
+- **NO SCROLL** pauses screen output (C128 behaviour); press it again to continue.
+- The combinations avoid C64 keyboard ghosting: with CTRL and C= held, A and S read the same, so NO SCROLL
+  is on N, and the ghost key next to H, A, L and K is hidden too.
 - The other PS/2 keys follow the usual MiST/Chameleon C64 mapping.
+- **KEYTEST**: `tools/keytest/KEYTEST.PRG` (also attached to each release) shows each key as the C128 sees
+  it, whether it came from the top row or the keypad, the modifiers, and the CAPS LOCK, 40/80 and keypad
+  lock states. See [tools/keytest](tools/keytest/README.md).
 
 ## Real drives on the IEC socket: reset them by hand
 
