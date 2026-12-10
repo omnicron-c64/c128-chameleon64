@@ -92,7 +92,9 @@ FAT16 or FAT32 (not exFAT), in the first partition or without a partition table.
 | `C128.ROM` | **required**, loaded at boot (see below) |
 | `C128.CFG`, `SET1.CFG` ... `SET4.CFG` | blank 512-byte files: the core can overwrite files but cannot create them |
 
-**No ROMs are included.** `C128.ROM` (122,880 bytes) is built from your own ROM dumps, in this order:
+**No ROMs are included.** The [Chameleon ROM Tool](https://github.com/omnicron-c64/chameleon-romtool)
+(Windows and Linux) builds `C128.ROM`, stock or JiffyDOS, and checks every image against known-good
+checksums. `C128.ROM` (122,880 bytes) holds, in this order:
 
 | Offset | Size | Contents |
 |---|---|---|
