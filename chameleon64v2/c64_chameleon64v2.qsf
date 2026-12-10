@@ -537,3 +537,10 @@ set_global_assignment -name VHDL_FILE ../firmware/controller_rom2_byte.vhd
 # SDRAM data bus: output enables and input registers in the I/O cells (as on V1)
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to ram_d[*]
 set_instance_assignment -name FAST_INPUT_REGISTER ON -to ram_d[*]
+# C64 bus control outputs in the I/O cells (sa_oe missed its 0.5 ns output delay by 0.7 ns)
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to sa_oe
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to sa_dir
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to sd_oe
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to sd_dir
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to sa15_out
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to rw_out
