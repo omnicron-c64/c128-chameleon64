@@ -46,6 +46,8 @@ module vicii
            (
 `ifdef HIRES_RESET
            input cpu_reset_i,
+`elsif CHAMELEON_NATIVE
+           input cpu_reset_i,
 `endif
 `ifdef SIMULATOR_BOARD
            input[1:0] sim_chip,
@@ -1058,6 +1060,8 @@ registers vic_registers(
               .full_rst(full_rst),
 `endif
 `ifdef HIRES_RESET
+              .cpu_reset_i(cpu_reset_i),
+`elsif CHAMELEON_NATIVE
               .cpu_reset_i(cpu_reset_i),
 `endif
 `ifdef SIMULATOR_BOARD

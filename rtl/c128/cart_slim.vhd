@@ -12,7 +12,7 @@
 -- 7 Fun Play/Power Play, 8 Super Games, 15 C64 Game System/System 3,
 -- 17 Dinamic, 19 Magic Desk, 32 EasyFlash (ROM read-only, 256 bytes RAM
 -- at $DF00). C128 .CRT files ("C128 CARTRIDGE") give the external function
--- ROM.
+-- ROM: type 0 plain, type 4 Magic Desk 128 (64 x 16K banks, bank at $DE00).
 -- Freezers: 1 Action Replay (32K ROM, 8K RAM), 36 Retro Replay (64K ROM,
 -- 32K RAM), 20 Super Snapshot V5 (64K ROM in 16K banks, 32K RAM at $8000,
 -- $DExx reads ROM). The Chameleon freeze button gives an NMI and forces Ultimax
@@ -64,7 +64,9 @@ entity cart_slim is
 		dout        : out std_logic_vector(7 downto 0);
 		oe          : out std_logic;
 		sel         : out std_logic;   -- this SDRAM access uses cart_addr
-		cart_addr   : out std_logic_vector(23 downto 0)
+		cart_addr   : out std_logic_vector(23 downto 0);
+		dbg_blk_lo  : out std_logic_vector(10 downto 0);   -- USB debug: live ROML / ROMH 8K block
+		dbg_blk_hi  : out std_logic_vector(10 downto 0)
 	);
 end cart_slim;
 
@@ -228,6 +230,12 @@ begin
 						if din(6) = '1' then frozen <= '0'; end if;
 					end if;
 				end if;
+			elsif strobe = '1' and c128crt = '1' then
+				-- C128 cartridges: type 4 Magic Desk 128 (VICE): a write to $DE00-$DEFF
+				-- selects one of 64 16K banks at $8000-$BFFF (bits 5-0); reset = bank 0
+				if ioe = '1' and rnw = '0' and id = 4 then
+					bank <= '0' & unsigned(din(5 downto 0));
+				end if;
 			elsif strobe = '1' then
 				if ioe = '1' then
 					case id is
@@ -363,6 +371,8 @@ begin
 	-- Freezer ROM banks are 8K and appear at both ROML and ROMH.
 	-- (Action/Retro Replay 8K banks appear at both ROML and ROMH; Super Snapshot
 	-- has 16K banks: ROMH is the upper half)
+	dbg_blk_lo <= blk_lo;
+	dbg_blk_hi <= blk_hi;
 	blk <= blk_hi when (romH = '1' or umaxromH = '1') and (frz = '0' or ss = '1') else blk_lo;
 	sel <= attached and (((romL or romH) and rnw) or umaxromH or fz_ram or fz_io);
 	blk_base <= unsigned(blk) & to_unsigned(0, 13);

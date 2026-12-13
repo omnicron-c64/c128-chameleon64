@@ -170,6 +170,8 @@ vicii vic_inst (
     .full_rst(full_rst),
 `ifdef HIRES_RESET
     .cpu_reset_i(~cpu_rst),
+`elsif CHAMELEON_NATIVE
+    .cpu_reset_i(~cpu_rst),
 `endif
     .standard_sw(pal),
     .rst(),

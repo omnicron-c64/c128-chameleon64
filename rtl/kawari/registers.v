@@ -31,6 +31,8 @@ module registers
 `endif
 `ifdef HIRES_RESET
            input cpu_reset_i,
+`elsif CHAMELEON_NATIVE
+           input cpu_reset_i,
 `endif
 `ifdef SIMULATOR_BOARD
            input[1:0] sim_chip,
@@ -1085,6 +1087,23 @@ begin
 
     end else
     begin
+
+`ifdef CHAMELEON_NATIVE
+        // Chameleon: a C64 reset clears the VIC interrupt enables. A real VIC-II has no
+        // reset pin, but a real cartridge is plugged in with the power off, so the C128
+        // KERNAL enters an autostart function ROM (with the I flag clear) with no VIC
+        // interrupt enabled. After a cartridge insert over the OSD or USB the C128 BASIC
+        // raster interrupt would otherwise still be enabled and pending at that point.
+        if (!cpu_reset_i) begin
+            erst <= `FALSE;
+            embc <= `FALSE;
+            emmc <= `FALSE;
+            elp <= `FALSE;
+`ifdef WITH_RAM
+            edma <= `FALSE;
+`endif
+        end
+`endif
 
 `ifdef WITH_EXTENSIONS
 `ifdef HAVE_FLASH
