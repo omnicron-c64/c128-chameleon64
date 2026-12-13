@@ -569,6 +569,23 @@ end component progressbar;
 	signal ioctl_ram_wr: std_logic;
 	signal ioctl_bs: std_logic_vector(1 downto 0); -- byte select
 	signal ioctl_download: std_logic;
+	-- USB download port: feeds the same ioctl path as the OSD file loader
+	signal dio_download   : std_logic;
+	signal dio_index      : std_logic_vector(7 downto 0);
+	signal dio_wr         : std_logic;
+	signal dio_addr       : std_logic_vector(24 downto 0);
+	signal dio_data       : std_logic_vector(7 downto 0);
+	signal usb_dl         : std_logic := '0';
+	signal usb_sel        : std_logic := '0';  -- USB owns the ioctl signals (kept after close)
+	signal usb_dl_index   : std_logic_vector(7 downto 0) := (others => '0');
+	signal usb_dl_wr      : std_logic := '0';
+	signal usb_dl_addr    : std_logic_vector(24 downto 0) := (others => '0');
+	signal usb_dl_next    : std_logic_vector(24 downto 0) := (others => '0');
+	signal usb_dl_data    : std_logic_vector(7 downto 0) := (others => '0');
+	signal usb_detach     : std_logic := '0';
+	signal usb_detach_cnt : unsigned(3 downto 0) := (others => '0');
+	signal cart_blk_lo_d  : std_logic_vector(10 downto 0);
+	signal cart_blk_hi_d  : std_logic_vector(10 downto 0);
 
 	signal prg_reg_update: std_logic;
 	signal prg_start: std_logic_vector(15 downto 0);
@@ -989,7 +1006,7 @@ begin
 	st_scandoubler_fx   <= status(9 downto 8);
 	st_audio_filter_off <= '0';
 	st_palette          <= unsigned(status(35 downto 33));
-	st_detach_cartdrige <= status(5);
+	st_detach_cartdrige <= status(5) or usb_detach;
 	st_cia_mode         <= '0';   -- status(4) is free (was the unused CIA Model option)
 	st_swap_joystick    <= '0';
 	st_ntsc             <= status(2);
@@ -1014,12 +1031,21 @@ begin
 
 		clkref_n => '0',
 
-		ioctl_download => ioctl_download,
-		ioctl_index => ioctl_index,
-		ioctl_wr => ioctl_wr,
-		ioctl_addr => ioctl_addr,
-		ioctl_dout => ioctl_data
+		ioctl_download => dio_download,
+		ioctl_index => dio_index,
+		ioctl_wr => dio_wr,
+		ioctl_addr => dio_addr,
+		ioctl_dout => dio_data
 	);
+
+	-- From the start of a USB download until the OSD loader starts its next one, USB
+	-- replaces data_io's outputs; the index stays after close so the end-of-download
+	-- logic (cartridge attach, PRG pointers, function ROM) sees which file finished.
+	ioctl_download <= usb_dl       when usb_sel = '1' else dio_download;
+	ioctl_index    <= usb_dl_index when usb_sel = '1' else dio_index;
+	ioctl_wr       <= usb_dl_wr    when usb_sel = '1' else dio_wr;
+	ioctl_addr     <= usb_dl_addr  when usb_sel = '1' else dio_addr;
+	ioctl_data     <= usb_dl_data  when usb_sel = '1' else dio_data;
 
 	cart_loading <= '1' when ioctl_download = '1' and ioctl_index = FILE_CRT else '0';
 
@@ -1069,7 +1095,9 @@ begin
 		dout       => cart_data_out,
 		oe         => cart_data_oe,
 		sel        => cart_sel,
-		cart_addr  => cart_addr
+		cart_addr  => cart_addr,
+		dbg_blk_lo => cart_blk_lo_d,
+		dbg_blk_hi => cart_blk_hi_d
 	);
 	max_ram       <= '0';
 	ext_sid_cs    <= '0';
@@ -2281,13 +2309,62 @@ begin
 			dbg_req_s <= dbg_req_s(1 downto 0) & DBG_REQ;
 			dbg_idle0_d <= idle0;
 			dbg_res <= dbg_res(0) & '0';
+			usb_dl_wr <= '0';
+			if dio_download = '1' and usb_dl = '0' then
+				usb_sel <= '0';
+			end if;
+			if usb_detach_cnt /= 0 then
+				usb_detach_cnt <= usb_detach_cnt - 1;
+			else
+				usb_detach <= '0';
+			end if;
 			if dbg_busy = '0' then
 				if dbg_req_s(2) /= dbg_ack_r then
 					dbg_a  <= DBG_ADDR;
 					dbg_wr <= DBG_WE;
 					dbg_wd <= DBG_WDATA;
 					if DBG_ADDR(30) = '1' then
-					  if not DEBUG_WINDOW then
+					  if DBG_ADDR(12) = '1' or DBG_ADDR(11) = '1' then
+						-- USB download port (also without DEBUG_WINDOW): $8A0-$8AF control,
+						-- $1000-$1FFF file bytes in order (address ignored)
+						if DBG_WE = '1' then
+							if DBG_ADDR(12) = '1' then
+								if usb_dl = '1' then
+									usb_dl_data <= DBG_WDATA;
+									usb_dl_addr <= usb_dl_next;
+									usb_dl_next <= std_logic_vector(unsigned(usb_dl_next) + 1);
+									usb_dl_wr   <= '1';
+								end if;
+							elsif DBG_ADDR(3 downto 0) = x"0" then
+								-- open a download with this file index (2 = CRT, 6 = internal function ROM, $42 = PRG)
+								usb_dl_index <= DBG_WDATA;
+								usb_dl_next  <= (others => '0');
+								usb_dl       <= '1';
+								usb_sel      <= '1';
+							elsif DBG_ADDR(3 downto 0) = x"1" then
+								usb_dl <= '0';
+							elsif DBG_ADDR(3 downto 0) = x"2" then
+								usb_detach <= '1';
+								usb_detach_cnt <= (others => '1');
+							end if;
+						else
+							case DBG_ADDR(3 downto 0) is
+								when x"0" => dbg_rd <= "000000" & cart_attached & usb_dl;
+								when x"1" => dbg_rd <= usb_dl_index;
+								when x"4" => dbg_rd <= usb_dl_next(7 downto 0);
+								when x"5" => dbg_rd <= usb_dl_next(15 downto 8);
+								when x"6" => dbg_rd <= usb_dl_next(23 downto 16);
+								when x"8" => dbg_rd <= cart_blk_lo_d(7 downto 0);
+								when x"9" => dbg_rd <= "00000" & cart_blk_lo_d(10 downto 8);
+								when x"A" => dbg_rd <= cart_blk_hi_d(7 downto 0);
+								when x"B" => dbg_rd <= "00000" & cart_blk_hi_d(10 downto 8);
+								when x"C" => dbg_rd <= "0000000" & cart_c128crt;   -- C128 cartridge
+								when x"E" => dbg_rd <= x"44";   -- 'D': USB download present
+								when x"F" => dbg_rd <= x"02";
+								when others => dbg_rd <= x"00";
+							end case;
+						end if;
+					  elsif not DEBUG_WINDOW then
 						dbg_rd <= std_logic_vector(dbg_mmu);   -- only the MMU byte without DEBUG_WINDOW
 					  else
 						if DBG_WE = '1' then
