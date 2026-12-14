@@ -430,7 +430,9 @@ begin
 			case save_track_stage is
 			when X"0" =>
 				new_track_num_dbl <= track_num_dbl;
-				new_side <= side;
+				-- side_r, not side: on the cycle the side changes with a modified track
+				-- the save must start before the other side is loaded (as for a step)
+				new_side <= side_r;
 			when X"1" =>
 				save_track <= '1';
 				if sd_busy = '1' then
