@@ -485,6 +485,19 @@ end component progressbar;
 	signal dbg_snap_hi    : std_logic_vector(7 downto 0) := (others => '0');
 	signal dbg_cpu_addr   : unsigned(15 downto 0);
 	signal dbg_cpu_io     : unsigned(7 downto 0);
+	-- USB monitor (debug window $880-$89F)
+	signal mon_bp_en      : std_logic_vector(3 downto 0) := "0000";
+	signal mon_bp_mode    : std_logic_vector(7 downto 0) := (others => '0');
+	signal mon_cause      : std_logic_vector(2 downto 0);
+	signal mon_watch      : std_logic_vector(47 downto 0);
+	signal mon_bp         : unsigned(63 downto 0) := (others => '0');
+	signal mon_brk_t      : std_logic := '0';
+	signal mon_run_t      : std_logic := '0';
+	signal mon_step_t     : std_logic := '0';
+	signal mon_halted     : std_logic;
+	signal mon_cnt        : unsigned(7 downto 0);
+	signal mon_pc         : unsigned(15 downto 0);
+	signal mon_regs       : std_logic_vector(63 downto 0);
 	signal dbg_turbo      : std_logic_vector(1 downto 0) := "00"; -- USB turbo override
 	signal dbg_turbo_cnt  : unsigned(15 downto 0);
 	signal dbg_turbo_last : unsigned(15 downto 0) := (others => '0');
@@ -498,8 +511,9 @@ end component progressbar;
 	signal dbg_kaw        : unsigned(39 downto 0);
 	signal dbg_vdc        : std_logic_vector(31 downto 0);
 	signal dbg_mmu        : unsigned(7 downto 0);
-	signal dbg_z80        : unsigned(47 downto 0);
-	signal dbg_zlog       : unsigned(31 downto 0);
+	signal dbg_mmu_cr     : unsigned(7 downto 0);
+	signal dbg_z80        : unsigned(47 downto 0) := (others => '0');
+	signal dbg_zlog       : unsigned(31 downto 0) := (others => '0');   -- Z80 I/O log left out (space)
 	signal vram_sel       : std_logic;
 	signal bus_keys_i     : std_logic_vector(63 downto 0);
 	signal bus_joy1_i, bus_joy2_i : std_logic_vector(4 downto 0);
@@ -1782,6 +1796,18 @@ begin
 		c64Slot  => c64_slot,
 		dbgCpuAddr => dbg_cpu_addr,
 		dbgCpuIo => dbg_cpu_io,
+		dbgBpEn    => mon_bp_en,
+		dbgBpAddr  => mon_bp,
+		dbgBpMode  => mon_bp_mode,
+		dbgCause   => mon_cause,
+		dbgWatch   => mon_watch,
+		dbgBrkTgl  => mon_brk_t,
+		dbgRunTgl  => mon_run_t,
+		dbgStepTgl => mon_step_t,
+		dbgHalted  => mon_halted,
+		dbgHaltCnt => mon_cnt,
+		dbgBrkPc   => mon_pc,
+		dbgRegs    => mon_regs,
 		dbgTurboCnt => dbg_turbo_cnt,
 		dbgIecHold => dbg_iec_hold,
 		dbgTurboEn => dbg_turbo_en,
@@ -1872,9 +1898,10 @@ begin
 		d4080_n => not status(7),
 		c64mode => status(12),
 		dbgMmu => dbg_mmu,
-		dbgZ80 => dbg_z80,
+		dbgMmuCr => dbg_mmu_cr,
+		dbgZ80 => open,
 		dbgZlogA => unsigned(DBG_ADDR(6 downto 2)),
-		dbgZlogQ => dbg_zlog,
+		dbgZlogQ => open,
 		dbgVdc => dbg_vdc
 	);
 
@@ -2326,6 +2353,7 @@ begin
 					if DBG_ADDR(30) = '1' then
 					  if DBG_ADDR(12) = '1' or DBG_ADDR(11) = '1' then
 						-- USB download port (also without DEBUG_WINDOW): $8A0-$8AF control,
+						-- $880-$89F the 8502 monitor (the same registers as the C64 cores' $80-$9F),
 						-- $1000-$1FFF file bytes in order (address ignored)
 						if DBG_WE = '1' then
 							if DBG_ADDR(12) = '1' then
@@ -2335,6 +2363,29 @@ begin
 									usb_dl_next <= std_logic_vector(unsigned(usb_dl_next) + 1);
 									usb_dl_wr   <= '1';
 								end if;
+							elsif DBG_ADDR(5) = '0' then
+								-- monitor $880-$89F: $80 command (1 break, 2 run, 3 step), $81 enables,
+								-- $83 modes, $84-$8B breakpoints 0-3 lo/hi
+								case DBG_ADDR(4 downto 0) is
+									when "00000" =>
+										case DBG_WDATA(1 downto 0) is
+											when "01" => mon_brk_t <= not mon_brk_t;
+											when "10" => mon_run_t <= not mon_run_t;
+											when "11" => mon_step_t <= not mon_step_t;
+											when others => null;
+										end case;
+									when "00001" => mon_bp_en <= DBG_WDATA(3 downto 0);
+									when "00011" => mon_bp_mode <= DBG_WDATA;
+									when "00100" => mon_bp(7 downto 0) <= unsigned(DBG_WDATA);
+									when "00101" => mon_bp(15 downto 8) <= unsigned(DBG_WDATA);
+									when "00110" => mon_bp(23 downto 16) <= unsigned(DBG_WDATA);
+									when "00111" => mon_bp(31 downto 24) <= unsigned(DBG_WDATA);
+									when "01000" => mon_bp(39 downto 32) <= unsigned(DBG_WDATA);
+									when "01001" => mon_bp(47 downto 40) <= unsigned(DBG_WDATA);
+									when "01010" => mon_bp(55 downto 48) <= unsigned(DBG_WDATA);
+									when "01011" => mon_bp(63 downto 56) <= unsigned(DBG_WDATA);
+									when others => null;
+								end case;
 							elsif DBG_ADDR(3 downto 0) = x"0" then
 								-- open a download with this file index (2 = CRT, 6 = internal function ROM, $42 = PRG)
 								usb_dl_index <= DBG_WDATA;
@@ -2347,6 +2398,41 @@ begin
 								usb_detach <= '1';
 								usb_detach_cnt <= (others => '1');
 							end if;
+						elsif DBG_ADDR(5) = '0' then
+							case DBG_ADDR(4 downto 0) is
+								when "00000" => dbg_rd <= "0000000" & mon_halted;
+								when "00001" => dbg_rd <= "0000" & mon_bp_en;
+								when "00010" => dbg_rd <= std_logic_vector(mon_cnt);
+								when "00011" => dbg_rd <= mon_bp_mode;
+								when "01100" => dbg_rd <= "00000" & mon_cause;
+								when "00100" => dbg_rd <= std_logic_vector(mon_bp(7 downto 0));
+								when "00101" => dbg_rd <= std_logic_vector(mon_bp(15 downto 8));
+								when "00110" => dbg_rd <= std_logic_vector(mon_bp(23 downto 16));
+								when "00111" => dbg_rd <= std_logic_vector(mon_bp(31 downto 24));
+								when "01000" => dbg_rd <= std_logic_vector(mon_bp(39 downto 32));
+								when "01001" => dbg_rd <= std_logic_vector(mon_bp(47 downto 40));
+								when "01010" => dbg_rd <= std_logic_vector(mon_bp(55 downto 48));
+								when "01011" => dbg_rd <= std_logic_vector(mon_bp(63 downto 56));
+								when "01110" => dbg_rd <= x"4D";   -- 'M': monitor present
+								when "01111" => dbg_rd <= x"02";   -- monitor version (2: watch)
+								when "10000" => dbg_rd <= std_logic_vector(mon_pc(7 downto 0));
+								when "10001" => dbg_rd <= std_logic_vector(mon_pc(15 downto 8));
+								when "10010" => dbg_rd <= mon_regs(7 downto 0);    -- A
+								when "10011" => dbg_rd <= mon_regs(15 downto 8);   -- X
+								when "10100" => dbg_rd <= mon_regs(23 downto 16);  -- Y
+								when "10101" => dbg_rd <= mon_regs(39 downto 32);  -- S
+								when "10110" => dbg_rd <= mon_regs(31 downto 24);  -- P
+								when "10111" => dbg_rd <= std_logic_vector(dbg_cpu_io);
+								when "11000" => dbg_rd <= mon_regs(55 downto 48);  -- live PC lo
+								when "11001" => dbg_rd <= mon_regs(63 downto 56);  -- live PC hi
+								when "11010" => dbg_rd <= mon_watch(7 downto 0);    -- watch: address lo
+								when "11011" => dbg_rd <= mon_watch(15 downto 8);   --        address hi
+								when "11100" => dbg_rd <= mon_watch(23 downto 16);  --        data
+								when "11101" => dbg_rd <= mon_watch(31 downto 24);  --        bit 0 = write
+								when "11110" => dbg_rd <= mon_watch(39 downto 32);  --        PC of the instruction lo
+								when "11111" => dbg_rd <= mon_watch(47 downto 40);  --        hi
+								when others  => dbg_rd <= x"00";
+							end case;
 						else
 							case DBG_ADDR(3 downto 0) is
 								when x"0" => dbg_rd <= "000000" & cart_attached & usb_dl;
@@ -2358,7 +2444,9 @@ begin
 								when x"9" => dbg_rd <= "00000" & cart_blk_lo_d(10 downto 8);
 								when x"A" => dbg_rd <= cart_blk_hi_d(7 downto 0);
 								when x"B" => dbg_rd <= "00000" & cart_blk_hi_d(10 downto 8);
-								when x"C" => dbg_rd <= "0000000" & cart_c128crt;   -- C128 cartridge
+								-- $8AC: bit 7 = C128 core, bit 6 = C64 mode, bit 0 = C128 cartridge; $8AD: MMU CR
+								when x"C" => dbg_rd <= '1' & dbg_mmu(7) & "00000" & cart_c128crt;
+								when x"D" => dbg_rd <= std_logic_vector(dbg_mmu_cr);
 								when x"E" => dbg_rd <= x"44";   -- 'D': USB download present
 								when x"F" => dbg_rd <= x"02";
 								when others => dbg_rd <= x"00";

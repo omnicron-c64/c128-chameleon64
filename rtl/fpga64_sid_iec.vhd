@@ -62,6 +62,7 @@ entity fpga64_sid_iec is
 		-- C128: 40/80 key (0 = down, 80 columns at reset), C64 mode at reset
 		d4080_n     : in  std_logic := '1';
 		c64mode     : in  std_logic := '0';
+		dbgMmuCr    : out unsigned(7 downto 0);  -- USB debug: MMU configuration ($FF00)
 		dbgMmu      : out unsigned(7 downto 0);  -- c128_n, iosel, cpuBank, rombank, 2 MHz, caps_n
 		dbgZ80      : out unsigned(47 downto 0); -- last Z80 I/O: addr, data, flags; I/O count; live flags
 		dbgZlogA    : in  unsigned(4 downto 0) := (others => '0');
@@ -92,6 +93,19 @@ entity fpga64_sid_iec is
 		dbgTurboCnt : out unsigned(15 downto 0); -- USB debug: free-running count of early (turbo) CPU cycles
 		dbgIecHold  : out std_logic;             -- USB debug: CIA2 1 MHz hold active
 		dbgTurboEn  : out std_logic;             -- USB debug: turbo requested (menu/$D030/$D031)
+		-- USB monitor: breakpoints at opcode fetches, break/run/step (toggles), registers
+		dbgBpEn     : in  std_logic_vector(3 downto 0) := "0000";
+		dbgBpAddr   : in  unsigned(63 downto 0) := (others => '0');
+		dbgBpMode   : in  std_logic_vector(7 downto 0) := (others => '0');
+		dbgCause    : out std_logic_vector(2 downto 0);
+		dbgWatch    : out std_logic_vector(47 downto 0);  -- PC of the access, R/W, data, address
+		dbgBrkTgl   : in  std_logic := '0';
+		dbgRunTgl   : in  std_logic := '0';
+		dbgStepTgl  : in  std_logic := '0';
+		dbgHalted   : out std_logic;
+		dbgHaltCnt  : out unsigned(7 downto 0);
+		dbgBrkPc    : out unsigned(15 downto 0);
+		dbgRegs     : out std_logic_vector(63 downto 0);
 		turboBlock  : in  std_logic := '0';      -- drive busy (motor on): keep 1 MHz
 
 		-- VGA/SCART interface
@@ -336,6 +350,28 @@ architecture rtl of fpga64_sid_iec is
 	signal iec_evt: std_logic := '0';
 
 	signal enableCpu: std_logic;
+	signal enableCpuRaw: std_logic;
+	-- USB monitor
+	signal cpuSync    : std_logic;
+	signal cpuRegs    : std_logic_vector(63 downto 0);
+	signal mon_halt   : std_logic := '0';
+	signal mon_step   : std_logic := '0';
+	signal mon_brk    : std_logic := '0';
+	signal mon_hit    : std_logic;
+	signal mon_whit   : std_logic;
+	signal mon_m      : std_logic_vector(3 downto 0);
+	signal mon_wpend  : std_logic := '0';
+	signal mon_cause  : std_logic_vector(2 downto 0) := "000";
+	signal mon_ipc    : unsigned(15 downto 0) := (others => '0');
+	signal mon_wpc    : unsigned(15 downto 0) := (others => '0');
+	signal mon_wa     : unsigned(15 downto 0) := (others => '0');
+	signal mon_wd     : unsigned(7 downto 0) := (others => '0');
+	signal mon_wwe    : std_logic := '0';
+	signal mon_cnt    : unsigned(7 downto 0) := (others => '0');
+	signal mon_pc     : unsigned(15 downto 0) := (others => '0');
+	signal mon_brk_d  : std_logic := '0';
+	signal mon_run_d  : std_logic := '0';
+	signal mon_step_d : std_logic := '0';
 	signal enableVic : std_logic;
 	signal enablePixel : std_logic;
 
@@ -867,7 +903,7 @@ begin
 				-- decided on tick 8, once the Kawari's BA for this cycle is known (tick 4)
 				cpu_go := '0';
 				if ext_bus = '1' and ext_run = '1' and ext_aligned = '1' and dma_n = '1' and cpu_pause = '0' and
-				   ext_sel = '1' and (z80_act = '0' or z80_xarm = '1') then
+				   ext_sel = '1' and ((z80_act = '0' and mon_halt = '0') or z80_xarm = '1') then
 					cpu_go := '1';
 				end if;
 				cpu_rsv <= cpu_go;
@@ -1111,20 +1147,20 @@ begin
 			enableVic <= '0';
 			enableCia_n <= '0';
 			enableCia_p <= '0';
-			enableCpu <= '0';
+			enableCpuRaw <= '0';
 
 			case sysCycle is
 			when CYCLE_VIC2 =>
 				enableVic <= '1';
 			when CYCLE_CPU6 =>
 				if turbo_en_sync = '1' and turbo_ok = '1' then
-					enableCpu <= '1';
+					enableCpuRaw <= '1';
 				end if;
 				turbo_dis <= '0';
 			when CYCLE_CPUE =>
 				enableVic <= '1';
 				if turbo_stall = '0' and cpu_pause = '0' then   -- paused while the menu is open
-					enableCpu <= '1';
+					enableCpuRaw <= '1';
 				end if;
 				turbo_en_sync <= turbo_en;
 				if dma_n = '0' or cs_color = '1' or cs_vic = '1' or cs_cia1 = '1' or cs_cia2 = '1' or cs_sid = '1' or cs_ioE = '1' or cs_ioF = '1' or cs_vdc = '1' or cs_mmuL = '1' then
@@ -1361,7 +1397,8 @@ begin
 		iosel   => mmu_iosel,
 		tAddr   => mmu_tAddr,
 		cpuBank => cpuBank,
-		vicBank => vicBank
+		vicBank => vicBank,
+		cr_o    => dbgMmuCr
 	);
 	dbgMmu <= c128_n & mmu_iosel & cpuBank & mmu_rombank & d030(0) & caps_all_n;
 	dbgZ80 <= z80d_lat & z80d_cnt & z80d_d & z80d_a(15 downto 8) & z80d_a(7 downto 0) &
@@ -1735,6 +1772,89 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 	end process;
 	baLoc <= baCpu and dma_n;
 
+	-- USB monitor (8502 only; a Z80 cycle never stops). A breakpoint (or break request, or the end of a single step) is
+	-- taken on an opcode fetch: that fetch cycle still runs, so the previous
+	-- instruction's register results are committed (T65 writes them during the next
+	-- fetch), then the CPU enable is held low. The instruction at the break PC has
+	-- not executed yet; run/step simply let the CPU continue.
+	enableCpu <= enableCpuRaw and not mon_halt;
+	-- address matches; a breakpoint's mode says when it counts: 00 opcode fetch,
+	-- 01 data read, 10 data write, 11 either (watch: stop after that instruction)
+	mon_m(0) <= '1' when dbgBpEn(0) = '1' and cpuAddr_T65 = dbgBpAddr(15 downto 0)  else '0';
+	mon_m(1) <= '1' when dbgBpEn(1) = '1' and cpuAddr_T65 = dbgBpAddr(31 downto 16) else '0';
+	mon_m(2) <= '1' when dbgBpEn(2) = '1' and cpuAddr_T65 = dbgBpAddr(47 downto 32) else '0';
+	mon_m(3) <= '1' when dbgBpEn(3) = '1' and cpuAddr_T65 = dbgBpAddr(63 downto 48) else '0';
+	process(mon_m, dbgBpMode, cpuWe_T65)
+		variable x, w : std_logic;
+	begin
+		x := '0'; w := '0';
+		for i in 0 to 3 loop
+			if mon_m(i) = '1' then
+				if dbgBpMode(2 * i + 1 downto 2 * i) = "00" then
+					x := '1';
+				elsif (dbgBpMode(2 * i) = '1' and cpuWe_T65 = '0') or (dbgBpMode(2 * i + 1) = '1' and cpuWe_T65 = '1') then
+					w := '1';
+				end if;
+			end if;
+		end loop;
+		mon_hit <= x;
+		mon_whit <= w;
+	end process;
+	process(clk32)
+	begin
+		if rising_edge(clk32) then
+			mon_brk_d <= dbgBrkTgl;
+			mon_run_d <= dbgRunTgl;
+			mon_step_d <= dbgStepTgl;
+			if dbgBrkTgl /= mon_brk_d then
+				mon_brk <= '1';
+			end if;
+			if mon_halt = '1' then
+				if dbgRunTgl /= mon_run_d then
+					mon_halt <= '0';
+				end if;
+				if dbgStepTgl /= mon_step_d then
+					mon_halt <= '0';
+					mon_step <= '1';
+				end if;
+			elsif enableCpu = '1' and cpuSync = '1' and baLoc = '1' and z80_act = '0' and mmu_z80_n = '1' then
+				mon_ipc <= cpuAddr_T65;
+				if mon_brk = '1' or mon_step = '1' or mon_hit = '1' or mon_wpend = '1' then
+					mon_halt <= '1';
+					mon_pc   <= cpuAddr_T65;
+					mon_cnt  <= mon_cnt + 1;
+					mon_brk  <= '0';
+					mon_step <= '0';
+					mon_wpend <= '0';
+					if mon_wpend = '1' then    mon_cause <= "100";
+					elsif mon_hit = '1' then   mon_cause <= "001";
+					elsif mon_brk = '1' then   mon_cause <= "010";
+					else                       mon_cause <= "011";
+					end if;
+				end if;
+			elsif enableCpu = '1' and cpuSync = '0' and (baLoc = '1' or cpuWe_T65 = '1') and z80_act = '0' and mmu_z80_n = '1' and
+			      mon_whit = '1' and mon_wpend = '0' then
+				mon_wpend <= '1';
+				mon_wa  <= cpuAddr_T65;
+				if cpuWe_T65 = '1' then mon_wd <= cpuDo_T65; else mon_wd <= cpuDi; end if;
+				mon_wwe <= cpuWe_T65;
+				mon_wpc <= mon_ipc;
+			end if;
+			if reset = '1' then
+				mon_halt <= '0';
+				mon_step <= '0';
+				mon_brk  <= '0';
+				mon_wpend <= '0';
+			end if;
+		end if;
+	end process;
+	dbgHalted  <= mon_halt;
+	dbgHaltCnt <= mon_cnt;
+	dbgBrkPc   <= mon_pc;
+	dbgCause   <= mon_cause;
+	dbgWatch   <= std_logic_vector(mon_wpc) & "0000000" & mon_wwe & std_logic_vector(mon_wd) & std_logic_vector(mon_wa);
+	dbgRegs    <= cpuRegs;
+
 	cpu: entity work.cpu_6510
 
 		port map (
@@ -1753,7 +1873,9 @@ div1m: process(clk32)          -- this process divides 32 MHz to 1MHz (ce pulse 
 
 			-- 8502: bit 6 is the CAPS LOCK key (input, 0 = locked)
 			diIO => cpuIO(7) & caps_all_n & '0' & cass_sense & cpuIO(3) & "111",
-			doIO => cpuIO
+			doIO => cpuIO,
+			sync => cpuSync,
+			regs => cpuRegs
 		);
 
 	cass_motor <= cpuIO(5);

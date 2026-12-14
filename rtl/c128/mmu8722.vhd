@@ -49,7 +49,8 @@ entity mmu8722 is
 		-- translated address bus
 		tAddr: out unsigned(15 downto 0);
 		cpuBank: out unsigned(1 downto 0);
-		vicBank: out unsigned(1 downto 0)
+		vicBank: out unsigned(1 downto 0);
+		cr_o: out unsigned(7 downto 0)       -- Chameleon: CR for the USB monitor
 	);
 end mmu8722;
 
@@ -208,6 +209,7 @@ begin
 
 	vicBank <= reg_vicbank and systemMask;
 	iosel <= reg_cr(0);
+	cr_o <= reg_cr;
 
 	translate_page: process(crBank, cpuMask, reg_cr, reg_cpu_s, reg_os, reg_p0h, reg_p0l, reg_p1h, reg_p1l, page, we)
 	variable rBank: unsigned(1 downto 0);
