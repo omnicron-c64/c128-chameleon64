@@ -21,12 +21,17 @@ standalone mode.**
 - **Chameleon IEC socket** for real drives, including **1571 burst** (fast serial over SRQ). The internal
   drive talks to the computer only; real drives on the socket work alongside it.
 - **Cartridges** (.CRT): normal 8K/16K/Ultimax, Simons' BASIC, Ocean, Fun Play, Super Games, System 3,
-  Dinamic, Magic Desk, EasyFlash, and C128 function ROMs (external .CRT or internal .BIN).
+  Dinamic, Magic Desk, EasyFlash, and C128 function ROMs (external .CRT or internal .BIN), including
+  **Magic Desk 128** (C128 CRT type 4: up to 64 16K banks, selected at `$DE00`).
 - **Freezers** with the Chameleon freeze button: **Action Replay**, **Retro Replay** and
   **Super Snapshot V5** (fastload, freeze/resume, snapshots, copy between drives).
 - **REU** up to 16 MB, **Ultimate Command Interface** (DOS target, served from the SD card).
 - **PAL/NTSC is detected** from the C64's own clock (drive speed, VIC-II timing, TOD); there is no setting.
 - **Settings files**: `C128.CFG` is loaded at boot; Save/Load Settings use `SET1-4.CFG`.
+- **USB tools**: with [ChamGUI](https://github.com/omnicron-c64/open-source-chameleon-tools) a PC can
+  insert and remove cartridges and function ROMs, run programs (BASIC 7 in C128 mode), and debug the
+  8502 with breakpoints, read/write watches and single steps; in C128 mode memory is shown as the MMU
+  maps it.
 
 ## Keyboard
 
@@ -141,7 +146,9 @@ without dots in the version (for example `C128 v0-6f9.rbf`).
 Quartus II 13.1 (Cyclone III). `chameleon64/build.sh` builds the firmware and the core;
 `chameleon64/output_files/c64_chameleon64.rbf` is the result. The generic `DEBUG_WINDOW` in
 `rtl/mist/c64_mist.vhd` (on by default) exposes a USB debug window at `0x40000000`
-(`chacocmd --addr 0x40000000 --len 0x40 --dumpmem`).
+(`chacocmd --addr 0x40000000 --len 0x40 --dumpmem`). The USB download port is at `$8A0` and the 8502
+monitor at `$880` of that window (also without `DEBUG_WINDOW`; see the ChamGUI README for the
+registers). The Z80 I/O debug log that used to be at `$80-$FF` is left out to make room.
 
 ## Credits
 
