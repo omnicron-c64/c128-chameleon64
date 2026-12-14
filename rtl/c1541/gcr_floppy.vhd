@@ -111,6 +111,7 @@ signal nibble_out     : std_logic_vector(3 downto 0);
 
 signal autorise_write : std_logic;
 signal autorise_count : std_logic;
+signal wr_ff_prev     : std_logic := '0';  -- write: the previous byte was $FF (sync)
 
 signal lfsr : std_logic_vector(3 downto 0) := "0001";
 
@@ -424,6 +425,22 @@ begin
 
 			if bit_cnt = X"7" then
 				byte_in <= gcr_byte(6 downto 0) & gcr_bit;
+			end if;
+
+			-- write mode: start the GCR groups again at the first byte after a sync
+			-- (two or more $FF bytes), as a read head would, so that the decode does
+			-- not depend on how many sync bytes the drive ROM writes (1541 and 1571
+			-- write loops differ)
+			if mode = '0' and bit_cnt = X"7" then
+				if gcr_byte_out = X"FF" then wr_ff_prev <= '1'; else wr_ff_prev <= '0'; end if;
+				if gcr_byte_out = X"FF" and wr_ff_prev = '1' then
+					byte_cnt       <= (others => '0');
+					nibble         <= '0';
+					gcr_bit_cnt    <= (others => '0');
+					data_cks       <= (others => '0');
+					autorise_write <= '0';
+					autorise_count <= '0';
+				end if;
 			end if;
 
 			-- serialise/convert byte to floppy (ram)				
