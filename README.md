@@ -148,8 +148,23 @@ without dots in the version (for example `C128 v0-6f9.rbf`).
 
 ## Building
 
-Quartus II 13.1 (Cyclone III). `chameleon64/build.sh` builds the firmware and the core;
-`chameleon64/output_files/c64_chameleon64.rbf` is the result. The generic `DEBUG_WINDOW` in
+Quartus II 13.1 (Cyclone III) and the DeMiSTify toolchain (vbcc / EightThirtyTwo). From a fresh clone,
+with DeMiSTify beside this repository (its `site.mk` pointing at Quartus):
+
+```
+git clone https://github.com/robinsonb5/DeMiSTify.git ../DeMiSTify
+cd ../DeMiSTify && git checkout 4a073448b16446d642b887b9276852259f5efddf && git submodule update --init --recursive
+git apply ../c128-chameleon64/patches/demistify-chameleon-c64.patch
+git -C Board/chameleon-modules apply ../../../c128-chameleon64/patches/chameleon-modules-reset-out.patch
+git -C Board/chameleon-modules apply ../../../c128-chameleon64/patches/chameleon-modules-nodocking.patch
+cd ../c128-chameleon64 && ln -s ../DeMiSTify DeMiSTify
+git submodule update --init --recursive
+git -C rtl/mist/mist-modules apply ../../../patches/mist-modules-uci.patch
+make BOARDS=chameleon64 firmware init compile
+```
+
+`chameleon64/output_files/c64_chameleon64.rbf` is the result (`chameleon64/build.sh` recompiles it on
+the author's build machine). The generic `DEBUG_WINDOW` in
 `rtl/mist/c64_mist.vhd` (on by default) exposes a USB debug window at `0x40000000`
 (`chacocmd --addr 0x40000000 --len 0x40 --dumpmem`). The USB download port is at `$8A0` and the 8502
 monitor at `$880` of that window (also without `DEBUG_WINDOW`; see the ChamGUI README for the
