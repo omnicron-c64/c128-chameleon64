@@ -266,6 +266,9 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to usart_rts
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to usart_rx
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to usart_tx
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to vsync_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ser_out_clk
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ser_out_dat
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ser_out_rclk
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ram_clk
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ram_a[12]
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to ram_a[11]
