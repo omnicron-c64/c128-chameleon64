@@ -17,7 +17,11 @@ standalone mode.**
   (28 May 87) boots from the internal drive or a real 1571, in 40 or 80 columns.
 - **C64 mode** (GO64, C= at reset, or the OSD "Start in" option).
 - **Internal 1571/1541** (D64/D71/G64, both sides), at exactly 1.000 MHz, with **burst mode** in C128 mode.
-  Changing its ID or type in the OSD takes effect at once.
+  Changing its ID or type in the OSD takes effect at once. Saving works in C128 and C64 mode, on both sides
+  of a D71 (since v0.8; before, every write ended in `25,WRITE ERROR`). Formatting does not work yet.
+- **G64 images behave like a real disk** (since v0.8): each track turns at its own length and bit density,
+  with the drive's flux-driven read clock and random weak bits in long zero runs. V-MAX protected Defender
+  of the Crown loads both sides and runs in C64 mode. G64 images are single-sided.
 - **Chameleon IEC socket** for real drives, including **1571 burst** (fast serial over SRQ). The internal
   drive talks to the computer only; real drives on the socket work alongside it.
 - **Cartridges** (.CRT): normal 8K/16K/Ultimax, Simons' BASIC, Ocean, Fun Play, Super Games, System 3,
@@ -31,7 +35,8 @@ standalone mode.**
 - **USB tools**: with [ChamGUI](https://github.com/omnicron-c64/open-source-chameleon-tools) a PC can
   insert and remove cartridges and function ROMs, run programs (BASIC 7 in C128 mode), and debug the
   8502 with breakpoints, read/write watches and single steps; in C128 mode memory is shown as the MMU
-  maps it.
+  maps it. It can also mount a **D64, D71 or G64 image in the internal drive over USB** and save the
+  changed image back, with no SD card involved (since v0.8).
 
 ## Keyboard
 
@@ -148,7 +153,7 @@ Quartus II 13.1 (Cyclone III). `chameleon64/build.sh` builds the firmware and th
 `rtl/mist/c64_mist.vhd` (on by default) exposes a USB debug window at `0x40000000`
 (`chacocmd --addr 0x40000000 --len 0x40 --dumpmem`). The USB download port is at `$8A0` and the 8502
 monitor at `$880` of that window (also without `DEBUG_WINDOW`; see the ChamGUI README for the
-registers). The Z80 I/O debug log that used to be at `$80-$FF` is left out to make room.
+registers); the USB disk registers are at `$8B0-$8BF`, with the image in SDRAM at `0x800000`. The Z80 I/O debug log that used to be at `$80-$FF` is left out to make room.
 
 ## Credits
 
